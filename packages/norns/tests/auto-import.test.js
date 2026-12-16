@@ -815,3 +815,13 @@ describe('nornsAutoImport — preprocessor', () => {
 		expect(out).toBe(null);
 	});
 });
+
+describe('presets', () => {
+	test('add components and functions to the defaults', async () => {
+		const preset = { components: { Btn: 'ui/Btn.n' }, helpers: [{ from: 'ui/confirm', imports: ['confirmSubmit'] }] };
+		const pp = nornsAutoImport({ componentDirs: [], presets: [preset] });
+		const file = '<Btn onclick={confirmSubmit("x")} />\n<script>\nonMount(() => 1);\n</script>';
+		const out = await drive(pp, file, '', '/p/src/routes/+page.n');
+		for (const line of ["from 'ui/Btn.n'", "{ confirmSubmit } from 'ui/confirm'", "{ onMount } from 'svelte'"]) expect(out).toContain(line);
+	});
+});

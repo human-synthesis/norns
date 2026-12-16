@@ -135,7 +135,7 @@ Files without a `<script>` block get one prepended automatically when a known co
 
 ### UI library presets
 
-A preset is a function returning a config slice — typically a `components` map. Compose it with your own config:
+A preset names the components and functions of a library. Both are added to the defaults:
 
 ```js
 // vite.config.js
@@ -147,7 +147,7 @@ export default {
   plugins: [
     nornsCivetPlugin(),
     nornsAutoImport({
-      components: ui.components   // { Btn: '@human-synthesis/norns-ui/components/Btn.n', … }
+      presets: [ui]   // <Btn>, <Dialog>, …, toast(), confirmSubmit(), …
     }),
     sveltekit()
   ]
@@ -156,13 +156,12 @@ export default {
 
 Drop `src/lib/components/Btn.n` in your project and it shadows the preset's `Btn` silently — `componentDirs` resolves first.
 
-> **Roadmap.** Helpers from a preset (e.g. `toast()` from a UI library) currently can't merge with the defaults — passing `helpers` to `nornsAutoImport` _replaces_ the default list. A `presets` (or `additionalHelpers`) option to extend without replacing is a planned follow-up; for now, presets only deliver components.
-
 ### Full options reference
 
 | Option | Default | Notes |
 |--------|---------|-------|
 | `helpers` | `DEFAULT_HELPERS` (5 modules) | Pass `false` to disable. Each entry: `{ from, imports[], match? }` where `match` is a regex tested against the filename. |
+| `presets` | `[]` | UI library presets (`presetUI()`): `{ components, helpers }`, added to the two options of that name. |
 | `componentDirs` | `['src/lib/components']` | `false` or `[]` to disable. |
 | `componentExtensions` | `['.svelte', '.n']` | |
 | `components` | `null` | `Record<name, importPath>` — bare-specifier preset map. |
@@ -180,11 +179,18 @@ Wire your hooks once:
 # src/hooks.server.c
 import { boot } from '@human-synthesis/norns/server'
 
-features := import.meta.glob './lib/*/server/module.c', { eager: true }
-app := await boot { features }
+features := import.meta.glob './lib/*/server/{module,public}.c', { eager: true }
 
-{ handle, handleError } := app
-export { handle, handleError }
+# No top-level `await`: a Cloudflare Worker cannot start with one.
+booting := boot { features }
+
+export handle := (input) =>
+  app := await booting
+  app.handle input
+
+export handleError := (input) =>
+  app := await booting
+  app.handleError input
 ```
 
 Each feature is a folder under `src/lib/<feature>/`:
@@ -199,6 +205,17 @@ src/lib/notes/
   shared/
     schema.c        # valibot validation schemas
 ```
+
+A small feature fits in one file: `server/public.c` with the registration as its default export. Split it when it grows; nothing outside the folder changes. `resource()` gives it list, get, create, update and remove on one table:
+
+```civet
+# src/lib/notes/server/public.c
+import { noteSchema } from '../shared/schema'
+
+export notes := resource 'notes', noteSchema, { search: ['title'], sort: ['title', 'updated_at'] }
+```
+
+`notes(container)` then has `list(query)`, `get(id)`, `create(input)`, `update(id, input)` and `remove(id)`; `notes.query` is the matching `listQuery()` for a route. It works on D1, bun:sqlite, better-sqlite3 and Drizzle over them, bound as `db`. It does not validate: routes do, with `input:`. Options: `table`, `db`, `search`, `sort`, `defaultSort`, `defaultDir`, `pageSize`, `maxPageSize`, `timestamps`, `fields`, and `extend` for methods of your own.
 
 Routes use thin wrappers from `@human-synthesis/norns/server`:
 
@@ -221,6 +238,38 @@ export actions := page.actions
 ```
 
 The wrappers handle: input parsing, [valibot](https://valibot.dev) validation, container resolution, and consistent error mapping. `route()` reads JSON, form and (through the app-wide serializer) TRON bodies with one `readBody()`; `page.actions` uses the same reader, though SvelteKit itself only dispatches form-encoded POSTs to actions, so JSON/TRON clients target a `+server.c` route.
+
+### Who may, and what is logged
+
+Tell `boot()` once how your app checks a permission and where the audit log goes. Both are optional:
+
+```civet
+boot {
+  features
+  can: (user, name) => user?.permissions.includes(name) ?? false
+  audit: (entry, { user, container }) => log(container).add user, entry.action, entry.target, entry.detail
+}
+```
+
+Then say it in the definition, where it is seen:
+
+```civet
+export load := page.load
+  can: 'notes.read'
+  query: notes.query            # a wrong query is a 400
+  handler: ({ query, container }) => notes(container).list query
+
+export actions := page.actions {
+  remove:
+    input: byId
+    audit: ({ input }) => ({ action: 'notes.remove', target: input.id })
+    run: ({ input, container }) => notes(container).remove input.id
+}, { can: 'notes.write' }       # every action without its own `can`
+```
+
+- `can` runs before the body is read. A name goes to the app's check; a function `(ctx) => boolean` decides by itself. Only `true` passes; anything else is a 403. A check that needs the record belongs in the service.
+- `audit` writes after success, redirects included; not after `fail()` or an error. A text is the action's name.
+- `route()` takes both too. `can` together with a public `cache` is refused at startup.
 
 ### List endpoints and caching
 

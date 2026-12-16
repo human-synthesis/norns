@@ -12,6 +12,17 @@ describe('createApp', () => {
 });
 
 describe('boot', () => {
+	test('a feature in one file registers through public; a public without a default export is skipped', async () => {
+		const app = await boot({
+			features: {
+				'./lib/small/server/public.c': { small: (c) => c.resolve('small.service'), default: (c) => c.single('small.service', () => 'one file') },
+				'./lib/big/server/public.c': { big: () => 1 },
+				'./lib/big/server/module.c': { default: (c) => c.single('big.service', () => 'folder') }
+			}
+		});
+		expect([app.container.resolve("small.service"), app.container.resolve("big.service")]).toEqual(['one file', 'folder']);
+	});
+
 	test('with no features returns app + handle + handleError', async () => {
 		const app = await boot();
 		expect(app.container).toBeInstanceOf(Container);

@@ -37,6 +37,9 @@
  *   Override or extend the helper-import list. `false` disables helpers.
  *   Defaults cover `svelte`, `svelte/store`, and `@human-synthesis/norns/server`
  *   (the latter scoped to server-path files via `match`).
+ * @param {Array<{ components?: Record<string, string>, helpers?: Array<{ from: string, imports: string[], match?: RegExp }> }>} [options.presets]
+ *   UI library presets, such as `presetUI()`: their components and functions
+ *   are added to what `components` and `helpers` name.
  * @param {string[] | false} [options.componentDirs]
  *   Project-relative dirs to scan for components. Default
  *   `['src/lib/components']`. `[]` or `false` disables component auto-import.
@@ -81,6 +84,14 @@ export function nornsAutoImport(options?: {
         imports: string[];
         match?: RegExp;
     }> | false;
+    presets?: Array<{
+        components?: Record<string, string>;
+        helpers?: Array<{
+            from: string;
+            imports: string[];
+            match?: RegExp;
+        }>;
+    }>;
     componentDirs?: string[] | false;
     componentExtensions?: string[];
     components?: Record<string, string>;

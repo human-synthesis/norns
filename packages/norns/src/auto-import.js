@@ -686,6 +686,9 @@ function renderImports(entries) {
  *   Override or extend the helper-import list. `false` disables helpers.
  *   Defaults cover `svelte`, `svelte/store`, and `@human-synthesis/norns/server`
  *   (the latter scoped to server-path files via `match`).
+ * @param {Array<{ components?: Record<string, string>, helpers?: Array<{ from: string, imports: string[], match?: RegExp }> }>} [options.presets]
+ *   UI library presets, such as `presetUI()`: their components and functions
+ *   are added to what `components` and `helpers` name.
  * @param {string[] | false} [options.componentDirs]
  *   Project-relative dirs to scan for components. Default
  *   `['src/lib/components']`. `[]` or `false` disables component auto-import.
@@ -726,14 +729,18 @@ function renderImports(entries) {
  */
 export function nornsAutoImport(options = {}) {
 	const root = options.root ?? process.cwd();
-	const helpers = options.helpers === false ? [] : (options.helpers ?? DEFAULT_HELPERS);
+	const presets = options.presets ?? [];
+	const helpers = [
+		...(options.helpers === false ? [] : (options.helpers ?? DEFAULT_HELPERS)),
+		...presets.flatMap((preset) => preset.helpers ?? [])
+	];
 	const componentDirs =
 		options.componentDirs === false ? [] : (options.componentDirs ?? DEFAULT_COMPONENT_DIRS);
 	const componentExts = options.componentExtensions ?? DEFAULT_COMPONENT_EXTS;
 	const exportExts = options.exportExtensions ?? DEFAULT_EXPORT_EXTS;
 	const libRoot = options.libRoot ?? DEFAULT_LIB_ROOT;
 	const libAlias = options.libAlias ?? DEFAULT_LIB_ALIAS;
-	const componentSpecs = options.components ?? null;
+	const componentSpecs = Object.assign({}, ...presets.map((preset) => preset.components), options.components);
 	const log = options.log ?? console.warn;
 
 	const effectiveGlobs =
