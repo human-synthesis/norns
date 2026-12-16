@@ -251,13 +251,29 @@ The `norns` binary wraps Vite and adds the checks an agent (or a human) should r
 ```sh
 norns dev | build | preview        # vite, with framework-source watching in workspace mode
 norns lint [--json]                # Civet / Pug pitfall scan over .c / .civet / .n (templates AND script blocks) + vite.config
-norns check [--json] [--warnings]  # preprocess + compile every .n / .c / .civet through your sveltekit() options; file:line:column errors
+norns check [--json] [--warnings]  # compile every .n / .c / .civet, type-check, and check container tokens
+norns check <files> | --changed    # only these files, or those changed since the last commit
+norns check --no-types             # compile only
+norns check --update-baseline      # accept today's type errors; from then on only new ones fail
+norns verify                       # lint, check, test, build; prints only what fails
 norns diag <file>                  # the JS Civet emits for a .c / .civet / .n script block
 norns diag --template <file.n>     # the Svelte source the compiler sees after Pug / Civet / auto-import preprocessing
 norns migrate status | up | create <feature>/<name>
 ```
 
-Verification order for a change: `lint`, `check`, `build`, then `curl` through `dev`. `lint` catches the known traps (`isnt`, `:= $state` reassigned, `+each` with `of`, leading `{` in Pug, `#{}` interpolation); `check` is the full compile. Pug, Civet and Svelte errors all point at the line you wrote; `diag --template` shows the Svelte source behind one, when the message alone is not enough. `svelte-check` never reads `.n` / `.c`, so it is not a pass signal for Norns code.
+Before calling a change done: `norns verify`, then `curl` through `dev`. `lint` catches the known traps (`isnt`, `:= $state` reassigned, `+each` with `of`, leading `{` in Pug, `#{}` interpolation); `check` is the full compile. Pug, Civet and Svelte errors all point at the line you wrote; `diag --template` shows the Svelte source behind one, when the message alone is not enough. `svelte-check` never reads `.n` / `.c` by itself, so running it directly is not a pass signal for Norns code.
+
+### The type check
+
+`norns check` converts the project to plain Svelte and TypeScript under `.svelte-kit/norns/` (a disposable cache), runs the installed `svelte-check` on that, and reports each error on the line you wrote. Without `svelte-check` in the project this step is skipped with a note.
+
+- `data` and `form` in a `+page.n` or `+layout.n` are typed from its own `load` and `actions`.
+- Props of components without types are read from their defaults: `{ size = 'md' } := $props()` takes a string, and an unknown prop is an error.
+- A container token that nothing binds is an error. To type what a token resolves to, declare it: `declare global { namespace Norns { interface Tokens { 'notes.repo': NotesRepo } } }`.
+- Missing parameter types and possible nulls are not reported.
+- Existing apps start with `norns check --update-baseline` and commit `norns-check-baseline.json`.
+
+Compiled files are cached by content in `node_modules/.cache/norns/`; `NORNS_CACHE=0` turns that off.
 
 ## Migrations
 

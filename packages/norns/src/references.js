@@ -314,11 +314,12 @@ export function componentReferences(source) {
 }
 
 /**
- * The same for a plain JavaScript module.
+ * The same for a JavaScript or TypeScript module.
  *
  * @param {string} code
  * @returns {Set<string> | null}
  */
 export function moduleReferences(code) {
-	return componentReferences(`<script>\n${code.replace(/<\/script/gi, '<\\/script')}\n</script>`);
+	const body = `\n${code.replace(/<\/script/gi, '<\\/script')}\n</script>`;
+	return componentReferences(`<script>${body}`) ?? componentReferences(`<script lang="ts">${body}`);
 }

@@ -5,6 +5,26 @@ import { readBody, getSerializer } from './route.js';
 /** @typedef {import('@sveltejs/kit').ServerLoadEvent} ServerLoadEvent */
 /** @typedef {import('@sveltejs/kit').RequestEvent} RequestEvent */
 /** @typedef {import('./container.js').Container} Container */
+/** @typedef {import('./validate.js').Issue} Issue */
+
+/**
+ * A schema whose parsed value is `T`: Standard Schema, or a function.
+ *
+ * @template T
+ * @typedef {{ readonly '~standard': { readonly types?: { readonly output: T } | undefined } } | ((raw: any) => T)} Schema
+ */
+
+/**
+ * @template Input
+ * @typedef {{ input?: Schema<Input>, run: (ctx: ActionContext<Input>) => any }} Action
+ */
+
+/**
+ * What an action hands to the page: its own result, or the failed validation.
+ *
+ * @template Output
+ * @typedef {(event: RequestEvent) => Promise<Awaited<Output> | { status: number, data: { errors: Issue[], values: any } }>} WrappedAction
+ */
 
 /**
  * @typedef {Object} LoadContext
@@ -16,8 +36,9 @@ import { readBody, getSerializer } from './route.js';
  */
 
 /**
+ * @template [Input=any]
  * @typedef {Object} ActionContext
- * @property {any} input parsed form data (after validation)
+ * @property {Input} input parsed form data (after validation)
  * @property {Container} container
  * @property {RequestEvent} event
  * @property {any} user
@@ -33,15 +54,16 @@ export const page = {
 	/**
 	 * Wrap a SvelteKit `load`.
 	 *
-	 * @param {{ handler: (ctx: LoadContext) => any | Promise<any> }} opts
-	 * @returns {(event: ServerLoadEvent) => Promise<any>}
+	 * @template T
+	 * @param {{ handler: (ctx: LoadContext) => T }} opts
+	 * @returns {(event: ServerLoadEvent) => Promise<Awaited<T>>}
 	 */
 	load(opts) {
 		if (typeof opts?.handler !== 'function') {
 			throw new Error('page.load(): `handler` is required');
 		}
 		return async (event) => {
-			return opts.handler({
+			return await opts.handler({
 				container: event.locals.container,
 				event,
 				params: event.params,
@@ -61,8 +83,10 @@ export const page = {
 	 * before this code runs); clients posting JSON or TRON must target a
 	 * `+server.c` route.
 	 *
-	 * @param {Record<string, { input?: any, run: (ctx: ActionContext) => any | Promise<any> }>} spec
-	 * @returns {Record<string, (event: RequestEvent) => Promise<any>>}
+	 * @template I parsed input per action
+	 * @template S the actions themselves, for the type of their results
+	 * @param {{ [K in keyof I]: Action<I[K]> } & S} spec
+	 * @returns {{ [K in keyof S]: S[K] extends { run: (...args: any[]) => infer R } ? WrappedAction<R> : never }}
 	 */
 	actions(spec) {
 		/** @type {Record<string, (event: RequestEvent) => Promise<any>>} */
@@ -93,6 +117,6 @@ export const page = {
 				});
 			};
 		}
-		return out;
+		return /** @type {any} */ (out);
 	}
 };

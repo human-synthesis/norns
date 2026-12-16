@@ -108,8 +108,11 @@ export class Container {
 	 * The factory is called with the leaf scope (the one `resolve` was called
 	 * on), so factories can resolve other tokens at the same level.
 	 *
-	 * @param {string} token
-	 * @returns {any}
+	 * @template {string} K
+	 * @param {K} token
+	 * @returns {K extends keyof Norns.Tokens ? Norns.Tokens[K] : any} `any`, unless
+	 *   the feature says what its token holds:
+	 *   `declare global { namespace Norns { interface Tokens { 'notes.repo': NotesRepo } } }`
 	 */
 	resolve(token) {
 		let node = /** @type {Container | null} */ (this);

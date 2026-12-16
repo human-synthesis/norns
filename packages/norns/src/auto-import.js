@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { componentReferences, moduleReferences } from './references.js';
 
 // `match`: optional regex tested against the filename. When set, the helper
@@ -160,21 +160,41 @@ function resolveComponentPath(componentFile, importerFile, root, libRoot, libAli
  * @param {string} root
  * @param {string[]} dirs
  * @param {string[]} exts
- * @returns {Map<string, string>}  name → absolute file path
+ * @returns {Map<string, string[]>}  name → files with that name, in `dirs` order
  */
 function buildComponentMap(root, dirs, exts) {
-	/** @type {Map<string, string>} */
+	/** @type {Map<string, string[]>} */
 	const map = new Map();
 	for (const d of dirs) {
 		const abs = resolve(root, d);
 		for (const file of walk(abs, exts)) {
 			const name = basename(file, extname(file));
 			if (!/^[A-Z]/.test(name)) continue; // components must be capitalised
-			if (map.has(name)) continue; // first match wins
-			map.set(name, file);
+			map.set(name, [...(map.get(name) ?? []), file]);
 		}
 	}
 	return map;
+}
+
+/**
+ * Two components may share a name. The one in the importer's folder, or in the
+ * closest folder above it, wins; otherwise the first in `componentDirs` order.
+ *
+ * @param {string | string[]} files
+ * @param {string} importer
+ */
+function nearestComponent(files, importer) {
+	if (typeof files === 'string') return files;
+	let best = files[0];
+	let depth = -1;
+	for (const file of files.length > 1 ? files : []) {
+		const dir = dirname(file) + sep;
+		if (importer.startsWith(dir) && dir.length > depth) {
+			best = file;
+			depth = dir.length;
+		}
+	}
+	return best;
 }
 
 // Standard ES + Civet `:=` / `.=` export shapes. Type-only exports
@@ -510,7 +530,7 @@ function collectDeclared(script) {
  * @param {Set<string>} referenced
  * @param {Set<string>} declared
  * @param {Array<{ from: string, imports: string[], match?: RegExp }>} helpers
- * @param {Map<string, string>} components            name → absolute file path (from dir scan)
+ * @param {Map<string, string | string[]>} components  name → absolute file path(s) (from dir scan)
  * @param {string} [filename]
  * @param {{ root?: string, libRoot?: string, libAlias?: string }} [ctx]
  * @param {Record<string, string> | null} [componentSpecs]  name → bare specifier (from user `components` map). Resolved AFTER the dir-scan map so user folders override silently.
@@ -551,8 +571,9 @@ function computeImports(
 	}
 
 	// 2. Components from dir scan — capitalised basenames in `componentDirs`.
-	for (const [name, componentFile] of components) {
+	for (const [name, files] of components) {
 		if (!wants(name)) continue;
+		const componentFile = nearestComponent(files, filename);
 		const from = resolveComponentPath(componentFile, filename, root, libRoot, libAlias);
 		if (from) {
 			out.push({ name, from, kind: 'default' });

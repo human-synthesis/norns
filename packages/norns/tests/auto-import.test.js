@@ -159,6 +159,15 @@ describe('computeImports', () => {
 		]);
 	});
 
+	test('of two components with one name, the one beside the importer wins', () => {
+		const files = ['/p/src/routes/a/Cell.svelte', '/p/src/routes/b/Cell.n'];
+		const from = (importer) =>
+			computeImports(new Set(['Cell']), new Set(), [], new Map([['Cell', files]]), importer, { root: '/p', libRoot: 'src/lib', libAlias: '$lib' })[0].from;
+		expect(from('/p/src/routes/b/Board.n')).toBe('./Cell.n');
+		expect(from('/p/src/routes/b/deep/Board.n')).toBe('../Cell.n');
+		expect(from('/p/src/routes/+page.n')).toBe('./a/Cell.svelte');
+	});
+
 	test('componentDirs override componentSpecs (first match wins)', () => {
 		// User has lib/components/Btn.n that should shadow the library's Btn
 		const components = new Map([['Btn', '/proj/src/lib/components/Btn.n']]);

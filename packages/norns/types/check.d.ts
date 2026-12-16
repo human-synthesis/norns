@@ -18,13 +18,20 @@
  *   line: number | null,
  *   column: number | null,
  *   message: string,
- *   stage: 'civet' | 'pug' | 'preprocess' | 'svelte',
+ *   stage: 'civet' | 'pug' | 'preprocess' | 'svelte' | 'types' | 'tokens',
  *   code?: string,
  *   frame?: string | null,
  *   mapped: boolean
  * }} CheckDiagnostic
  *
- * @typedef {{ files: number, errors: CheckDiagnostic[], warnings: CheckDiagnostic[] }} CheckResult
+ * @typedef {{
+ *   files: number,
+ *   errors: CheckDiagnostic[],
+ *   warnings: CheckDiagnostic[],
+ *   known: number,
+ *   stale: number,
+ *   notes: string[]
+ * }} CheckResult `known` type errors are in the baseline; `stale` entries of it are fixed
  */
 /**
  * Load the project's Svelte/SvelteKit options (`preprocess`, `extensions`, …).
@@ -40,32 +47,16 @@
  */
 export function loadSvelteConfig(cwd: string): Promise<Record<string, any> | null>;
 /**
- * Source position of a position in the preprocessed output.
- *
- * @param {any} map    source map from Svelte's `preprocess`
- * @param {number} line   1-based
- * @param {number} column 0-based
- * @returns {{ line: number, column: number } | null} both 1-based
- */
-export function originalPosition(map: any, line: number, column: number): {
-    line: number;
-    column: number;
-} | null;
-/**
- * @param {string} source
- * @param {number} line 1-based
- * @param {number | null} column 1-based
- * @returns {string}
- */
-export function codeFrame(source: string, line: number, column: number | null): string;
-/**
  * @param {{
  *   cwd?: string,
  *   preprocess?: any,
  *   extensions?: string[],
  *   srcDir?: string,
- *   warnings?: boolean
- * }} [opts]
+ *   warnings?: boolean,
+ *   files?: string[],
+ *   types?: boolean,
+ *   updateBaseline?: boolean
+ * }} [opts] `files` limits the check to these; `types: false` skips the type check
  * @returns {Promise<CheckResult>}
  */
 export function nornsCheck(opts?: {
@@ -74,6 +65,9 @@ export function nornsCheck(opts?: {
     extensions?: string[];
     srcDir?: string;
     warnings?: boolean;
+    files?: string[];
+    types?: boolean;
+    updateBaseline?: boolean;
 }): Promise<CheckResult>;
 /**
  * Pretty-print a check result. Returns the error count.
@@ -104,28 +98,22 @@ export type CheckDiagnostic = {
     line: number | null;
     column: number | null;
     message: string;
-    stage: "civet" | "pug" | "preprocess" | "svelte";
+    stage: "civet" | "pug" | "preprocess" | "svelte" | "types" | "tokens";
     code?: string;
     frame?: string | null;
     mapped: boolean;
 };
 /**
- * `norns check` — compile-check every Norns source file the way the build
- * does, without running the build.
- *
- *   - `.n` / `.svelte` (any extension in the project's `extensions`) go
- *     through the project's own preprocess chain (Pug, Civet, auto-imports —
- *     the `sveltekit()` options in `vite.config.js`) and then the Svelte
- *     compiler.
- *   - `.c` / `.civet` modules go through the Civet compiler.
- *
- * Errors carry `file:line:column` in the *source* file: norns-core maps Pug
- * and Civet errors itself and hands Svelte a source map for the rest. A
- * project with another preprocessor that gives no map gets positions in the
- * preprocessed output, marked `mapped: false`.
+ * `known` type errors are in the baseline; `stale` entries of it are fixed
  */
 export type CheckResult = {
     files: number;
     errors: CheckDiagnostic[];
     warnings: CheckDiagnostic[];
+    known: number;
+    stale: number;
+    notes: string[];
 };
+import { codeFrame } from './positions.js';
+import { originalPosition } from './positions.js';
+export { codeFrame, originalPosition };

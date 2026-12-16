@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
-import { watch, realpathSync, readFileSync, lstatSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, watch, realpathSync, readFileSync, lstatSync, readdirSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import {
 	listMigrations,
@@ -14,6 +14,7 @@ import {
 import { nornsLint, printFindings, countFindings } from '../src/lint.js';
 import { nornsDiag, nornsDiagTemplate } from '../src/diag.js';
 import { nornsCheck, printCheck, loadSvelteConfig } from '../src/check.js';
+import { nornsVerify } from '../src/verify.js';
 
 const FRAMEWORK_PKGS = ['@human-synthesis/norns-core', '@human-synthesis/norns'];
 
@@ -285,13 +286,35 @@ function lintCommand(args, flags) {
 	process.exit(errors > 0 ? 1 : 0);
 }
 
+/** Files that differ from the last commit, plus new ones. */
+function changedFiles(cwd) {
+	const git = (...args) => {
+		const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+		if (r.status !== 0) throw new Error(`--changed needs a git repository: ${(r.stderr || '').trim()}`);
+		return r.stdout.split('\0').filter(Boolean);
+	};
+	return [
+		...git('diff', '--name-only', '--relative', '--diff-filter=d', '-z', 'HEAD'),
+		...git('ls-files', '--others', '--exclude-standard', '-z')
+	];
+}
+
 async function checkCommand(args, flags) {
+	const cwd = process.cwd();
 	let result;
 	try {
-		result = await nornsCheck({ cwd: process.cwd(), warnings: flags.has('--warnings') });
+		const files = flags.has('--changed') ? changedFiles(cwd) : args.length ? args : undefined;
+		const missing = (files ?? []).filter((f) => !existsSync(resolve(cwd, f)));
+		if (missing.length) throw new Error(`no such file: ${missing.join(', ')}`);
+		result = await nornsCheck({
+			cwd,
+			files,
+			warnings: flags.has('--warnings'),
+			types: !flags.has('--no-types'),
+			updateBaseline: flags.has('--update-baseline')
+		});
 	} catch (err) {
 		console.error(`norns check: ${err.message}`);
-		if (err.stack) console.error(err.stack);
 		process.exit(2);
 	}
 	if (flags.has('--json')) {
@@ -300,6 +323,11 @@ async function checkCommand(args, flags) {
 	}
 	const errors = printCheck(result);
 	process.exit(errors > 0 ? 1 : 0);
+}
+
+async function verifyCommand() {
+	const ok = await nornsVerify(process.cwd());
+	process.exit(ok ? 0 : 1);
 }
 
 async function diagCommand(args, flags) {
@@ -353,6 +381,9 @@ switch (cmd) {
 	case 'check':
 		checkCommand(args, flags);
 		break;
+	case 'verify':
+		verifyCommand();
+		break;
 	case 'diag':
 		diagCommand(args, flags);
 		break;
@@ -368,11 +399,15 @@ Commands:
   migrate up                         apply pending migrations
   migrate create <feature>/<name>    scaffold a new SQL migration
   lint [--json]                      scan .c/.civet/.n (templates + script blocks) and vite.config for known pitfalls
-  check [--json] [--warnings]        preprocess + compile every .n/.c/.civet through the sveltekit() options; file:line:column errors
+  check [files] [--changed]          compile every .n/.c/.civet, type-check and check container tokens; or only
+                                     the given files, or those changed since the last commit
+        --no-types --warnings --json skip the type check; list compiler warnings; machine output
+        --update-baseline            accept today's type errors (norns-check-baseline.json); only new ones fail
+  verify                             lint, check, test and build; prints only what fails
   diag <file>                        print the JS Civet compiles a .c/.civet/.n script to
   diag --template <file.n>           print the Svelte source the compiler sees after Pug/Civet/auto-import preprocessing
 
-Verification order for a change: lint, check, build, then curl through dev.
+Before calling a change done: verify, then curl through dev.
 Migration db is read from \$DATABASE_URL (default: file:./data/app.db).
 Only file: (better-sqlite3) is supported in v1; for D1 use \`wrangler d1 migrations apply\`.
 `);

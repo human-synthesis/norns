@@ -127,9 +127,9 @@ export function nornsAutoImport(options?: {
  * @param {string} root
  * @param {string[]} dirs
  * @param {string[]} exts
- * @returns {Map<string, string>}  name → absolute file path
+ * @returns {Map<string, string[]>}  name → files with that name, in `dirs` order
  */
-declare function buildComponentMap(root: string, dirs: string[], exts: string[]): Map<string, string>;
+declare function buildComponentMap(root: string, dirs: string[], exts: string[]): Map<string, string[]>;
 /**
  * Walk files matching `globs` and build a name → candidate map.
  *
@@ -172,7 +172,7 @@ declare function compileGlob(pattern: any): RegExp;
  * @param {Set<string>} referenced
  * @param {Set<string>} declared
  * @param {Array<{ from: string, imports: string[], match?: RegExp }>} helpers
- * @param {Map<string, string>} components            name → absolute file path (from dir scan)
+ * @param {Map<string, string | string[]>} components  name → absolute file path(s) (from dir scan)
  * @param {string} [filename]
  * @param {{ root?: string, libRoot?: string, libAlias?: string }} [ctx]
  * @param {Record<string, string> | null} [componentSpecs]  name → bare specifier (from user `components` map). Resolved AFTER the dir-scan map so user folders override silently.
@@ -183,7 +183,7 @@ declare function computeImports(referenced: Set<string>, declared: Set<string>, 
     from: string;
     imports: string[];
     match?: RegExp;
-}>, components: Map<string, string>, filename?: string, ctx?: {
+}>, components: Map<string, string | string[]>, filename?: string, ctx?: {
     root?: string;
     libRoot?: string;
     libAlias?: string;

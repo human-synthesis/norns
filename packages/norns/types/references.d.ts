@@ -7,7 +7,7 @@
  */
 export function componentReferences(source: string): Set<string> | null;
 /**
- * The same for a plain JavaScript module.
+ * The same for a JavaScript or TypeScript module.
  *
  * @param {string} code
  * @returns {Set<string> | null}

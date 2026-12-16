@@ -1,7 +1,7 @@
 import { readFile, stat, realpath, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { compile as compileCivet } from '@danielx/civet';
+import { compileCivet } from '@human-synthesis/norns-core/cache';
 import { extractPugClasses } from '@human-synthesis/norns-core/preprocess';
 
 const DEFAULT_EXTENSIONS = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
@@ -143,12 +143,8 @@ export function nornsCivetPlugin({ lib = 'src/lib' } = {}) {
 			const [path] = id.split('?');
 			if (!path.endsWith('.civet') && !path.endsWith('.c')) return null;
 			const source = await readFile(path, 'utf8');
-			const result = await compileCivet(source, {
-				js: true,
-				sourceMap: true,
-				filename: path
-			});
-			return { code: result.code, map: result.sourceMap?.json?.(path) ?? null };
+			const { code, map } = await compileCivet(source, { filename: path });
+			return { code, map: map && { ...map, sources: [path], sourcesContent: [source] } };
 		}
 	};
 }

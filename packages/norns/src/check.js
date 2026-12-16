@@ -1,9 +1,15 @@
 import { readFileSync, existsSync } from 'node:fs';
-import { join, relative, basename } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { createRequire, SourceMap } from 'node:module';
-import { compile as compileCivet } from '@danielx/civet';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { compileCivet, hash, pruneCache, readCache, writeCache } from '@human-synthesis/norns-core/cache';
+import { codeFrame, originalPosition } from './positions.js';
+import { checkTypes } from './types-check.js';
 import { walk } from './lint.js';
+import { checkTokens } from './tokens.js';
+import { applyBaseline } from './baseline.js';
+
+export { codeFrame, originalPosition };
 
 /**
  * `norns check` — compile-check every Norns source file the way the build
@@ -25,13 +31,20 @@ import { walk } from './lint.js';
  *   line: number | null,
  *   column: number | null,
  *   message: string,
- *   stage: 'civet' | 'pug' | 'preprocess' | 'svelte',
+ *   stage: 'civet' | 'pug' | 'preprocess' | 'svelte' | 'types' | 'tokens',
  *   code?: string,
  *   frame?: string | null,
  *   mapped: boolean
  * }} CheckDiagnostic
  *
- * @typedef {{ files: number, errors: CheckDiagnostic[], warnings: CheckDiagnostic[] }} CheckResult
+ * @typedef {{
+ *   files: number,
+ *   errors: CheckDiagnostic[],
+ *   warnings: CheckDiagnostic[],
+ *   known: number,
+ *   stale: number,
+ *   notes: string[]
+ * }} CheckResult `known` type errors are in the baseline; `stale` entries of it are fixed
  */
 
 /**
@@ -47,17 +60,27 @@ import { walk } from './lint.js';
  * @returns {Promise<Record<string, any> | null>}
  */
 export async function loadSvelteConfig(cwd) {
-	for (const name of ['svelte.config.js', 'svelte.config.mjs']) {
-		const p = join(cwd, name);
-		if (existsSync(p)) {
-			const mod = await import(pathToFileURL(p).href);
-			return mod.default ?? mod;
-		}
+	return (await loadProject(cwd)).options;
+}
+
+function configFile(cwd, names) {
+	return names.map((name) => join(cwd, name)).find((p) => existsSync(p));
+}
+
+/**
+ * The options above, plus the auto-import plugin that `.c` modules go through.
+ *
+ * @param {string} cwd
+ * @returns {Promise<{ options: Record<string, any> | null, autoImport?: any }>}
+ */
+async function loadProject(cwd) {
+	const svelteConfig = configFile(cwd, ['svelte.config.js', 'svelte.config.mjs']);
+	if (svelteConfig) {
+		const mod = await import(pathToFileURL(svelteConfig).href);
+		return { options: mod.default ?? mod };
 	}
-	const viteConfig = ['vite.config.js', 'vite.config.mjs', 'vite.config.ts', 'vite.config.mts']
-		.map((name) => join(cwd, name))
-		.find((p) => existsSync(p));
-	if (!viteConfig) return null;
+	const viteConfig = configFile(cwd, ['vite.config.js', 'vite.config.mjs', 'vite.config.ts', 'vite.config.mts']);
+	if (!viteConfig) return { options: null };
 	const require = createRequire(join(cwd, 'package.json'));
 	const vite = await import(pathToFileURL(require.resolve('vite')).href);
 	const prevCwd = process.cwd();
@@ -68,48 +91,40 @@ export async function loadSvelteConfig(cwd) {
 			'build',
 			process.env.MODE ?? 'production'
 		);
-		const plugin = resolved.plugins.find((p) => p.name === 'vite-plugin-sveltekit-setup');
-		return plugin?.api?.options ?? null;
+		const plugin = (name) => resolved.plugins.find((p) => p.name === name);
+		return {
+			options: plugin('vite-plugin-sveltekit-setup')?.api?.options ?? null,
+			autoImport: plugin('norns-auto-import')
+		};
 	} finally {
 		if (process.cwd() !== prevCwd) process.chdir(prevCwd);
 	}
 }
 
 /**
- * Source position of a position in the preprocessed output.
- *
- * @param {any} map    source map from Svelte's `preprocess`
- * @param {number} line   1-based
- * @param {number} column 0-based
- * @returns {{ line: number, column: number } | null} both 1-based
+ * Everything besides a file's own text that can change how it compiles: the
+ * framework, Svelte, the project's config, and which components exist.
  */
-export function originalPosition(map, line, column) {
-	if (!map?.mappings) return null;
-	const entry = new SourceMap(typeof map.toString === 'function' ? JSON.parse(map.toString()) : map).findEntry(line - 1, column);
-	if (!entry || !('originalLine' in entry) || entry.generatedLine !== line - 1) return null;
-	return { line: entry.originalLine + 1, column: entry.originalColumn + 1 };
-}
-
-/**
- * @param {string} source
- * @param {number} line 1-based
- * @param {number | null} column 1-based
- * @returns {string}
- */
-export function codeFrame(source, line, column) {
-	const lines = source.split('\n');
-	const from = Math.max(1, line - 2);
-	const to = Math.min(lines.length, line + 1);
-	const width = String(to).length;
-	const out = [];
-	for (let n = from; n <= to; n++) {
-		const marker = n === line ? '>' : ' ';
-		out.push(`${marker} ${String(n).padStart(width)}| ${lines[n - 1] ?? ''}`);
-		if (n === line && column) {
-			out.push(`  ${' '.repeat(width)}| ${' '.repeat(Math.max(0, column - 1))}^`);
-		}
+function projectSignature(cwd, componentFiles) {
+	const require = createRequire(join(cwd, 'package.json'));
+	const parts = [process.version];
+	const add = (file) => {
+		try {
+			parts.push(readFileSync(file, 'utf8'));
+		} catch {}
+	};
+	const own = dirname(fileURLToPath(import.meta.url));
+	for (const file of walk(own, (n) => n.endsWith('.js'))) add(file);
+	const core = dirname(fileURLToPath(import.meta.resolve('@human-synthesis/norns-core/preprocess')));
+	for (const file of walk(core, (n) => n.endsWith('.js'))) add(file);
+	for (const name of ['vite.config.js', 'vite.config.ts', 'svelte.config.js', 'package.json']) add(join(cwd, name));
+	for (const spec of ['svelte/package.json', 'typescript/package.json', '@human-synthesis/norns-ui/auto-import']) {
+		try {
+			add(require.resolve(spec));
+		} catch {}
 	}
-	return out.join('\n');
+	parts.push(componentFiles.map((f) => relative(cwd, f)).join('\n'));
+	return hash(...parts);
 }
 
 function firstLine(msg) {
@@ -130,70 +145,66 @@ function stripLocationPrefix(msg) {
  *   preprocess?: any,
  *   extensions?: string[],
  *   srcDir?: string,
- *   warnings?: boolean
- * }} [opts]
+ *   warnings?: boolean,
+ *   files?: string[],
+ *   types?: boolean,
+ *   updateBaseline?: boolean
+ * }} [opts] `files` limits the check to these; `types: false` skips the type check
  * @returns {Promise<CheckResult>}
  */
 export async function nornsCheck(opts = {}) {
 	const cwd = opts.cwd ?? process.cwd();
 	let pre = opts.preprocess;
 	let extensions = opts.extensions;
+	let autoImport;
+	// With its own pipeline the caller has a reason to skip the project's.
+	const custom = pre !== undefined;
 
 	if (pre === undefined || extensions === undefined) {
-		const config = await loadSvelteConfig(cwd);
+		const project = await loadProject(cwd);
+		autoImport = project.autoImport;
 		if (pre === undefined) {
-			if (config?.preprocess) pre = config.preprocess;
+			if (project.options?.preprocess) pre = project.options.preprocess;
 			else {
 				const { nornsPreprocess } = await import('@human-synthesis/norns-core/preprocess');
 				pre = nornsPreprocess();
 			}
 		}
-		if (extensions === undefined) extensions = config?.extensions ?? ['.svelte', '.n'];
+		if (extensions === undefined) extensions = project.options?.extensions ?? ['.svelte', '.n'];
 	}
 
-	const { preprocess, compile } = await import('svelte/compiler');
-
 	const srcDir = opts.srcDir ?? (existsSync(join(cwd, 'src')) ? join(cwd, 'src') : cwd);
-	const componentFiles = walk(srcDir, (n) => extensions.some((ext) => n.endsWith(ext)));
-	const moduleFiles = walk(srcDir, (n) => n.endsWith('.c') || n.endsWith('.civet'));
+	const allComponents = walk(srcDir, (n) => extensions.some((ext) => n.endsWith(ext)));
+	const allModules = walk(srcDir, (n) => n.endsWith('.c') || n.endsWith('.civet'));
+	const only = opts.files ? new Set(opts.files.map((f) => resolve(cwd, f))) : null;
+	const wanted = (f) => !only || only.has(f);
+	const componentFiles = allComponents.filter(wanted);
+	const moduleFiles = allModules.filter(wanted);
 
 	/** @type {CheckDiagnostic[]} */
 	const errors = [];
 	/** @type {CheckDiagnostic[]} */
 	const warnings = [];
 	const rel = (f) => relative(cwd, f);
+	const signature = projectSignature(cwd, allComponents);
+	if (!only) for (const kind of ['civet', 'check', 'shadow', 'types']) pruneCache(kind);
 
 	for (const file of componentFiles) {
 		const source = readFileSync(file, 'utf8');
-		let processed;
-		try {
-			processed = await preprocess(source, pre, { filename: file });
-		} catch (e) {
-			errors.push(preprocessError(e, rel(file), source));
-			continue;
+		const key = custom ? '' : hash(signature, rel(file), source);
+		let result = custom ? undefined : readCache('check', key);
+		if (!result) {
+			result = await checkComponent(file, rel(file), source, pre);
+			if (!custom) writeCache('check', key, result);
 		}
-
-		try {
-			const result = compile(processed.code, {
-				filename: file,
-				generate: 'client'
-			});
-			if (opts.warnings) {
-				for (const w of result.warnings ?? []) {
-					warnings.push(
-						svelteDiagnostic(w, rel(file), source, processed, w.code, w.message)
-					);
-				}
-			}
-		} catch (e) {
-			errors.push(svelteDiagnostic(e, rel(file), source, processed, e.code, e.message));
-		}
+		errors.push(...result.errors);
+		if (opts.warnings) warnings.push(...result.warnings);
 	}
 
 	for (const file of moduleFiles) {
 		const source = readFileSync(file, 'utf8');
 		try {
-			await compileCivet(source, { js: true, filename: file });
+			await compileCivet(source, { filename: file });
 		} catch (e) {
 			const line = typeof e.line === 'number' ? e.line : null;
 			const column = typeof e.column === 'number' ? e.column : null;
@@ -209,7 +220,39 @@ export async function nornsCheck(opts = {}) {
 		}
 	}
 
-	return { files: componentFiles.length + moduleFiles.length, errors, warnings };
+	errors.push(...checkTokens(allModules, rel).filter((e) => wanted(resolve(cwd, e.file))));
+
+	/** @type {CheckResult} */
+	const result = { files: componentFiles.length + moduleFiles.length, errors, warnings, known: 0, stale: 0, notes: [] };
+	if (opts.types === false || (only && result.files === 0)) return result;
+
+	const types = await checkTypes(cwd, { preprocess: pre, extensions, autoImport, signature }, only && [...only]);
+	if (types.skipped) result.notes.push(`types not checked: ${types.skipped}`);
+	const fresh = applyBaseline(cwd, types.errors, { update: opts.updateBaseline && !only, partial: !!only });
+	errors.push(...fresh.errors);
+	result.known = fresh.known;
+	result.stale = fresh.stale;
+	return result;
+}
+
+/** @returns {Promise<{ errors: CheckDiagnostic[], warnings: CheckDiagnostic[] }>} */
+async function checkComponent(file, name, source, pre) {
+	const { preprocess, compile } = await import('svelte/compiler');
+	let processed;
+	try {
+		processed = await preprocess(source, pre, { filename: file });
+	} catch (e) {
+		return { errors: [preprocessError(e, name, source)], warnings: [] };
+	}
+	try {
+		const { warnings = [] } = compile(processed.code, { filename: file, generate: 'client' });
+		return {
+			errors: [],
+			warnings: warnings.map((w) => svelteDiagnostic(w, name, source, processed, w.code, w.message))
+		};
+	} catch (e) {
+		return { errors: [svelteDiagnostic(e, name, source, processed, e.code, e.message)], warnings: [] };
+	}
 }
 
 /**
@@ -283,8 +326,14 @@ function svelteDiagnostic(e, file, source, processed, code, message) {
  */
 export function printCheck(result) {
 	const all = [...result.errors.map((e) => ({ ...e, severity: 'error' })), ...result.warnings.map((w) => ({ ...w, severity: 'warning' }))];
+	const extra = [
+		result.known ? `${result.known} known type error(s) in the baseline` : '',
+		result.stale ? `${result.stale} of them fixed: run \`norns check --update-baseline\`` : '',
+		...result.notes
+	].filter(Boolean);
+	const tail = extra.length ? ` (${extra.join('; ')})` : '';
 	if (all.length === 0) {
-		console.log(`norns check: ${result.files} file(s), no errors.`);
+		console.log(`norns check: ${result.files} file(s), no errors.${tail}`);
 		return 0;
 	}
 	/** @type {Map<string, any[]>} */
@@ -302,7 +351,7 @@ export function printCheck(result) {
 		}
 	}
 	console.log(
-		`\nnorns check: ${result.errors.length} error(s), ${result.warnings.length} warning(s) across ${result.files} file(s).`
+		`\nnorns check: ${result.errors.length} error(s), ${result.warnings.length} warning(s) across ${result.files} file(s).${tail}`
 	);
 	return result.errors.length;
 }
