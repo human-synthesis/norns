@@ -139,9 +139,12 @@ function isOptionalOnly(d) {
 	return /is optional in type .* but required in type '[^']*'\.?$/s.test(d.message.trim());
 }
 
-/** Civet returns the last expression of `$effect =>`; Svelte ignores it. */
-function isEffectResult(d) {
-	return d.code === 2769 && d.message.includes("is not assignable to type 'void | (() => void)'");
+/**
+ * Civet returns the last expression of `$effect =>`; Svelte ignores it.
+ * 2769 with the overloads of `$effect` up to Svelte 5.60, 2345 after that.
+ */
+export function isEffectResult(d) {
+	return (d.code === 2769 || d.code === 2345) && d.message.includes("is not assignable to type 'void | (() => void)'");
 }
 
 /** `rows="4"` on a component: markup has no other way to write a number. */

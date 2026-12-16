@@ -144,3 +144,10 @@ describe('verify output', () => {
 		expect(failureLines(`error\n${Array.from({ length: 500 }, (_, i) => `line ${i}`).join('\n')}`).length).toBe(60);
 	});
 });
+
+test('what Civet returns from an effect is no error, in old and new Svelte types', async () => {
+	const { isEffectResult } = await import('../src/types-check.js');
+	const message = "Type 'number' is not assignable to type 'void | (() => void)'.";
+	expect([2769, 2345].map((code) => isEffectResult({ code, message }))).toEqual([true, true]);
+	expect(isEffectResult({ code: 2345, message: "Argument of type 'string' is not assignable to parameter of type 'number'." })).toBe(false);
+});
