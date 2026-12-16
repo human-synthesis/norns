@@ -104,6 +104,8 @@ export default {
 
 ### What gets auto-imported
 
+Only names your code really uses and does not declare: components in tags, and identifiers in scripts and `{expressions}`. Words in text, class names, attribute names, strings and object keys never count.
+
 | Layer | Resolves | Examples |
 |-------|----------|----------|
 | Helpers | Hardcoded module-name lists, optionally path-gated | `onMount` from `svelte`, `redirect` from `@sveltejs/kit`, `page` from `$app/state` (client) or `@human-synthesis/norns/server` (server) |
@@ -255,7 +257,7 @@ norns diag --template <file.n>     # the Svelte source the compiler sees after P
 norns migrate status | up | create <feature>/<name>
 ```
 
-Verification order for a change: `lint`, `check`, `build`, then `curl` through `dev`. `lint` catches the known traps (`isnt`, `:= $state` reassigned, `+each` with `of`, leading `{` in Pug, `#{}` interpolation); `check` is the full compile. Pug and Civet errors are mapped to the line you wrote (not to svelte-preprocess's mixin prelude or the script block's own numbering). Svelte compile errors inside Pug-rendered markup are reported against the preprocessed output with a note, because Pug emits no source map — `diag --template` shows that output. `svelte-check` never reads `.n` / `.c`, so it is not a pass signal for Norns code.
+Verification order for a change: `lint`, `check`, `build`, then `curl` through `dev`. `lint` catches the known traps (`isnt`, `:= $state` reassigned, `+each` with `of`, leading `{` in Pug, `#{}` interpolation); `check` is the full compile. Pug, Civet and Svelte errors all point at the line you wrote; `diag --template` shows the Svelte source behind one, when the message alone is not enough. `svelte-check` never reads `.n` / `.c`, so it is not a pass signal for Norns code.
 
 ## Migrations
 

@@ -67,7 +67,7 @@ describe('nornsCheck', () => {
 		expect(e.mapped).toBe(true);
 	});
 
-	test('a Svelte compile error is reported (unmapped positions say so)', async () => {
+	test('a Svelte compile error is reported on the source line', async () => {
 		// `{#each x of y}` is copied verbatim by the +each mixin and rejected by Svelte.
 		write('src/lib/Each.n', "ul\n\t+each('row of rows')\n\t\tli {row}\n\n<script>\n\t{ rows = [] } := $props()\n</script>\n");
 		const result = await run();
@@ -76,7 +76,16 @@ describe('nornsCheck', () => {
 		expect(e.file).toBe('src/lib/Each.n');
 		expect(e.stage).toBe('svelte');
 		expect(e.message).toMatch(/^Svelte: /);
-		if (!e.mapped) expect(e.message).toContain('norns diag --template');
+		expect(e.mapped).toBe(true);
+		expect(e.line).toBe(2);
+		expect(e.frame).toContain("+each('row of rows')");
+	});
+
+	test('template errors below a script block keep their line', async () => {
+		write('src/lib/Late.n', '<script>\n\tx := 1\n</script>\n\ndiv\n\tp ok\n\tp(title!="{x +}") hi\n\tp last {x\n');
+		const [e] = (await run()).errors;
+		expect(e.line).toBe(7);
+		expect(e.mapped).toBe(true);
 	});
 
 	test('warnings are collected only when asked', async () => {

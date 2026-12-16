@@ -3,15 +3,15 @@
  * does, without running the build.
  *
  *   - `.n` / `.svelte` (any extension in the project's `extensions`) go
- *     through the project's own preprocess chain (`sveltekit()` options) (Pug,
- *     Civet, auto-imports) and then the Svelte compiler.
+ *     through the project's own preprocess chain (Pug, Civet, auto-imports —
+ *     the `sveltekit()` options in `vite.config.js`) and then the Svelte
+ *     compiler.
  *   - `.c` / `.civet` modules go through the Civet compiler.
  *
- * Errors carry `file:line:column` in the *source* file where the pipeline
- * can map them (Pug and Civet errors are mapped by norns-core; Svelte compile
- * errors are mapped through the preprocess source map when one is available
- * — template positions usually are not, and are then reported as positions
- * in the preprocessed output with `mapped: false`).
+ * Errors carry `file:line:column` in the *source* file: norns-core maps Pug
+ * and Civet errors itself and hands Svelte a source map for the rest. A
+ * project with another preprocessor that gives no map gets positions in the
+ * preprocessed output, marked `mapped: false`.
  *
  * @typedef {{
  *   file: string,
@@ -27,14 +27,30 @@
  * @typedef {{ files: number, errors: CheckDiagnostic[], warnings: CheckDiagnostic[] }} CheckResult
  */
 /**
- * Load the project's Svelte/SvelteKit options: a legacy `svelte.config.js`
- * if present, else the `sveltekit()` plugin options from `vite.config.js`.
- * Returns null when neither is found.
+ * Load the project's Svelte/SvelteKit options (`preprocess`, `extensions`, …).
+ *
+ * SvelteKit 3: the options are passed to the `sveltekit()` plugin in
+ * `vite.config.js`, so resolve the Vite config and read them back from the
+ * `vite-plugin-sveltekit-setup` plugin's API. A legacy `svelte.config.js` is
+ * still honoured first, for projects that haven't moved yet. Returns null when
+ * neither is found.
  *
  * @param {string} cwd
  * @returns {Promise<Record<string, any> | null>}
  */
 export function loadSvelteConfig(cwd: string): Promise<Record<string, any> | null>;
+/**
+ * Source position of a position in the preprocessed output.
+ *
+ * @param {any} map    source map from Svelte's `preprocess`
+ * @param {number} line   1-based
+ * @param {number} column 0-based
+ * @returns {{ line: number, column: number } | null} both 1-based
+ */
+export function originalPosition(map: any, line: number, column: number): {
+    line: number;
+    column: number;
+} | null;
 /**
  * @param {string} source
  * @param {number} line 1-based
@@ -73,15 +89,15 @@ export function isComponentFile(file: string, extensions?: string[]): boolean;
  * does, without running the build.
  *
  *   - `.n` / `.svelte` (any extension in the project's `extensions`) go
- *     through the project's own preprocess chain (`sveltekit()` options) (Pug,
- *     Civet, auto-imports) and then the Svelte compiler.
+ *     through the project's own preprocess chain (Pug, Civet, auto-imports —
+ *     the `sveltekit()` options in `vite.config.js`) and then the Svelte
+ *     compiler.
  *   - `.c` / `.civet` modules go through the Civet compiler.
  *
- * Errors carry `file:line:column` in the *source* file where the pipeline
- * can map them (Pug and Civet errors are mapped by norns-core; Svelte compile
- * errors are mapped through the preprocess source map when one is available
- * — template positions usually are not, and are then reported as positions
- * in the preprocessed output with `mapped: false`).
+ * Errors carry `file:line:column` in the *source* file: norns-core maps Pug
+ * and Civet errors itself and hands Svelte a source map for the rest. A
+ * project with another preprocessor that gives no map gets positions in the
+ * preprocessed output, marked `mapped: false`.
  */
 export type CheckDiagnostic = {
     file: string;
@@ -98,15 +114,15 @@ export type CheckDiagnostic = {
  * does, without running the build.
  *
  *   - `.n` / `.svelte` (any extension in the project's `extensions`) go
- *     through the project's own preprocess chain (`sveltekit()` options) (Pug,
- *     Civet, auto-imports) and then the Svelte compiler.
+ *     through the project's own preprocess chain (Pug, Civet, auto-imports —
+ *     the `sveltekit()` options in `vite.config.js`) and then the Svelte
+ *     compiler.
  *   - `.c` / `.civet` modules go through the Civet compiler.
  *
- * Errors carry `file:line:column` in the *source* file where the pipeline
- * can map them (Pug and Civet errors are mapped by norns-core; Svelte compile
- * errors are mapped through the preprocess source map when one is available
- * — template positions usually are not, and are then reported as positions
- * in the preprocessed output with `mapped: false`).
+ * Errors carry `file:line:column` in the *source* file: norns-core maps Pug
+ * and Civet errors itself and hands Svelte a source map for the rest. A
+ * project with another preprocessor that gives no map gets positions in the
+ * preprocessed output, marked `mapped: false`.
  */
 export type CheckResult = {
     files: number;

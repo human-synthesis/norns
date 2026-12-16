@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { componentReferences, moduleReferences } from './references.js';
 
 // `match`: optional regex tested against the filename. When set, the helper
 // module only fires for matching files. Used to scope helpers that have
@@ -96,7 +97,9 @@ const DEFAULT_LIB_ROOT = 'src/lib';
 const DEFAULT_LIB_ALIAS = '$lib';
 
 const IDENT_RE = /\b[A-Za-z_$][\w$]*\b/g;
-const SCRIPT_OR_STYLE_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const MODULE_SCRIPT_RE = /<script\b[^>]*\s(?:module\b|context=["']module["'])[^>]*>/i;
+/** @type {Set<string>} */
+const NONE = new Set();
 
 /**
  * Walk `dir` recursively and return absolute paths of files matching `exts`.
@@ -402,6 +405,38 @@ function resolveExportPath(file, importer, root, libRoot, libAlias) {
 }
 
 /**
+ * Put whole lines in front of `content`, with a source map that shifts the
+ * rest down, so errors keep the line the user wrote.
+ *
+ * @param {string} head ends in a newline
+ * @param {string} content
+ * @param {string} [filename]
+ */
+function prepend(head, content, filename) {
+	/** @type {number[][][]} */
+	const mappings = Array.from({ length: head.split('\n').length - 1 }, () => []);
+	content.split('\n').forEach((text, line) => {
+		mappings.push(Array.from(text.matchAll(/[\w$]+|[^\s\w$]/g), (m) => [m.index, 0, line, m.index]));
+	});
+	const map = { version: 3, names: [], sources: [filename ? basename(filename) : null], mappings };
+	return { code: head + content, map };
+}
+
+/**
+ * For code that does not parse: every word, minus what looks declared. The
+ * compiler is about to report the real problem, so being generous is fine.
+ *
+ * @param {string} source
+ * @returns {Set<string>}
+ */
+function guessReferences(source) {
+	const names = new Set();
+	collectIdentifiers(source, names);
+	for (const name of collectDeclared(source)) names.delete(name);
+	return names;
+}
+
+/**
  * Collect every identifier that appears in `source`. Scans raw text — does
  * not strip strings or comments. Worst case is an unused import, which the
  * Svelte / Vite pipeline tree-shakes at build time, so the looseness is
@@ -691,40 +726,34 @@ export function nornsAutoImport(options = {}) {
 	const exportsMap = rawExports ? resolveExportConflicts(rawExports, log) : null;
 	const componentCtx = { root, libRoot, libAlias };
 
-	/** @type {Map<string, string>} */
-	const markupByFile = new Map();
+	/**
+	 * Names still to import, found while the whole file was in view. The first
+	 * suitable script block takes them all.
+	 *
+	 * @type {Map<string, { names: Set<string>, inModule: boolean }>}
+	 */
+	const pending = new Map();
+
+	const importsFor = (names, filename) =>
+		computeImports(names, NONE, helpers, components, filename, componentCtx, componentSpecs, exportsMap);
 
 	return {
 		name: 'norns-auto-import',
 
 		markup({ content, filename }) {
 			if (!filename) return null;
-			const stripped = content.replace(SCRIPT_OR_STYLE_RE, '');
-			markupByFile.set(filename, stripped);
+			pending.delete(filename);
+			const names = componentReferences(content) ?? guessReferences(content);
 
 			// If a script block exists, the script hook will handle injection.
-			if (/<script\b/i.test(content)) return null;
+			if (/<script\b/i.test(content)) {
+				pending.set(filename, { names, inModule: MODULE_SCRIPT_RE.test(content) });
+				return null;
+			}
 
-			// No script block — scan markup alone and prepend a new one if any
-			// known identifier is referenced (almost always a component, since
-			// helpers like onMount only make sense from script).
-			/** @type {Set<string>} */
-			const referenced = new Set();
-			collectIdentifiers(stripped, referenced);
-
-			const toAdd = computeImports(
-				referenced,
-				new Set(),
-				helpers,
-				components,
-				filename,
-				componentCtx,
-				componentSpecs,
-				exportsMap
-			);
+			const toAdd = importsFor(names, filename);
 			if (toAdd.length === 0) return null;
-
-			return { code: `<script>\n${renderImports(toAdd)}\n</script>\n${content}` };
+			return prepend(`<script>\n${renderImports(toAdd)}\n</script>\n`, content, filename);
 		},
 
 		script({ content, attributes, filename }) {
@@ -733,28 +762,18 @@ export function nornsAutoImport(options = {}) {
 				return null;
 			}
 
-			const markup = filename ? (markupByFile.get(filename) ?? '') : '';
-
-			/** @type {Set<string>} */
-			const referenced = new Set();
-			collectIdentifiers(markup, referenced);
-			collectIdentifiers(content, referenced);
-
-			const declared = collectDeclared(content);
-
-			const toAdd = computeImports(
-				referenced,
-				declared,
-				helpers,
-				components,
-				filename,
-				componentCtx,
-				componentSpecs,
-				exportsMap
-			);
+			const found = filename ? pending.get(filename) : null;
+			const wanted = found?.names;
+			if (found) {
+				const isModule = attributes?.module === true || attributes?.context === 'module';
+				if (found.inModule && !isModule) return null;
+				pending.set(filename, { names: NONE, inModule: false });
+			}
+			const names = wanted ?? moduleReferences(content) ?? guessReferences(content);
+			const toAdd = importsFor(names, filename);
 			if (toAdd.length === 0) return null;
 
-			return { code: `${renderImports(toAdd)}\n${content}` };
+			return prepend(`${renderImports(toAdd)}\n`, content, filename);
 		},
 
 		// Vite plugin hook — runs on standalone `.c` / `.civet` modules
@@ -771,14 +790,9 @@ export function nornsAutoImport(options = {}) {
 			const ext = extname(path);
 			if (ext !== '.c' && ext !== '.civet') return null;
 
-			/** @type {Set<string>} */
-			const referenced = new Set();
-			collectIdentifiers(code, referenced);
-			const declared = collectDeclared(code);
-
 			const toAdd = computeImports(
-				referenced,
-				declared,
+				moduleReferences(code) ?? guessReferences(code),
+				NONE,
 				helpers,
 				new Map(),
 				path,

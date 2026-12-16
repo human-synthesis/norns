@@ -18,13 +18,18 @@
  *    process-level respawn when framework source changes — needed because
  *    Node's ESM module cache survives `server.restart()`.
  *
- * `.c` is recognised as an alias for `.civet` — both compile through Civet.
- *  - provides the `$lib` alias (→ `src/lib`), which SvelteKit 3 no longer
- *    supplies. `{ lib: false }` opts out; a string picks another directory.
+ *  - provides the `$lib` alias (→ `src/lib`). SvelteKit 3 removed its built-in
+ *    `$lib` in favour of `#lib` subpath imports and deprecated its `alias`
+ *    option, so Norns supplies it as a plain Vite alias. Pass `{ lib: false }`
+ *    to opt out, or a different directory relative to the project root.
+ *    Editors / svelte-check need the matching `paths` entry in jsconfig.json.
  *
+ * `.c` is recognised as an alias for `.civet` — both compile through Civet.
+ *
+ * @param {{ lib?: string | false }} [options]
  * @returns {import('vite').Plugin}
  */
-export function nornsCivetPlugin(options?: {
+export function nornsCivetPlugin({ lib }?: {
     lib?: string | false;
 }): import("vite").Plugin;
 /**

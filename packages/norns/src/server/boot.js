@@ -35,7 +35,7 @@ export function createApp() {
  * `app.bind(...)` / `app.single(...)` / `app.migrations(...)`.
  *
  * @param {{
- *   features?: Record<string, FeatureModule>,
+ *   features?: Record<string, FeatureModule | unknown>,
  *   extraHandle?: import('@sveltejs/kit/hooks').Handle | import('@sveltejs/kit/hooks').Handle[],
  *   handleError?: import('@sveltejs/kit/hooks').HandleServerError,
  *   serializer?: import('./route.js').Serializer | null

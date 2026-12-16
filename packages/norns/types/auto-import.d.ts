@@ -97,6 +97,12 @@ export function nornsAutoImport(options?: {
         filename: any;
     }): {
         code: string;
+        map: {
+            version: number;
+            names: any[];
+            sources: string[];
+            mappings: number[][][];
+        };
     };
     script({ content, attributes, filename }: {
         content: any;
@@ -104,6 +110,12 @@ export function nornsAutoImport(options?: {
         filename: any;
     }): {
         code: string;
+        map: {
+            version: number;
+            names: any[];
+            sources: string[];
+            mappings: number[][][];
+        };
     };
     enforce: "post";
     transform(code: any, id: any): {

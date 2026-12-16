@@ -623,7 +623,7 @@ describe('nornsAutoImport — preprocessor', () => {
 		writeFileSync(join(root, 'src/lib/components/Header.n'), 'header');
 
 		const pp = nornsAutoImport({ helpers: false, root });
-		const file = `.flex\n\tHeader\n\tdiv content\n`;
+		const file = `<div class="flex"><Header></Header><div>content</div></div>\n`;
 		const out = await drive(pp, file, ``, '/tmp/Layout.n');
 
 		expect(out).not.toBeNull();
@@ -760,7 +760,7 @@ describe('nornsAutoImport — preprocessor', () => {
 			},
 			root: tmpdir()
 		});
-		const file = `<script></script>\nForm\n\tField(label="Email")\n\tBtn(type="submit") Save`;
+		const file = `<script></script>\n<Form><Field label="Email"></Field><Btn type="submit">Save</Btn></Form>`;
 		const out = await drive(pp, file, ``, '/proj/src/routes/+page.n');
 
 		expect(out).toContain(`import Btn from '@human-synthesis/norns-ui/components/Btn.n';`);
@@ -783,7 +783,7 @@ describe('nornsAutoImport — preprocessor', () => {
 			},
 			root
 		});
-		const file = `<script></script>\nBtn Hello\nCard test`;
+		const file = `<script></script>\n<Btn>Hello</Btn><Card>test</Card>`;
 		const out = await drive(pp, file, ``, '/proj/src/routes/page.n');
 
 		// User's Btn wins

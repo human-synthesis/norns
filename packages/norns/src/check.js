@@ -1,7 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { join, relative, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
+import { createRequire, SourceMap } from 'node:module';
 import { compile as compileCivet } from '@danielx/civet';
 import { walk } from './lint.js';
 
@@ -15,11 +15,10 @@ import { walk } from './lint.js';
  *     compiler.
  *   - `.c` / `.civet` modules go through the Civet compiler.
  *
- * Errors carry `file:line:column` in the *source* file where the pipeline
- * can map them (Pug and Civet errors are mapped by norns-core; Svelte compile
- * errors are mapped through the preprocess source map when one is available
- * — template positions usually are not, and are then reported as positions
- * in the preprocessed output with `mapped: false`).
+ * Errors carry `file:line:column` in the *source* file: norns-core maps Pug
+ * and Civet errors itself and hands Svelte a source map for the rest. A
+ * project with another preprocessor that gives no map gets positions in the
+ * preprocessed output, marked `mapped: false`.
  *
  * @typedef {{
  *   file: string,
@@ -76,12 +75,19 @@ export async function loadSvelteConfig(cwd) {
 	}
 }
 
-async function loadTraceMapping() {
-	try {
-		return await import('@jridgewell/trace-mapping');
-	} catch {
-		return null;
-	}
+/**
+ * Source position of a position in the preprocessed output.
+ *
+ * @param {any} map    source map from Svelte's `preprocess`
+ * @param {number} line   1-based
+ * @param {number} column 0-based
+ * @returns {{ line: number, column: number } | null} both 1-based
+ */
+export function originalPosition(map, line, column) {
+	if (!map?.mappings) return null;
+	const entry = new SourceMap(typeof map.toString === 'function' ? JSON.parse(map.toString()) : map).findEntry(line - 1, column);
+	if (!entry || !('originalLine' in entry) || entry.generatedLine !== line - 1) return null;
+	return { line: entry.originalLine + 1, column: entry.originalColumn + 1 };
 }
 
 /**
@@ -146,7 +152,6 @@ export async function nornsCheck(opts = {}) {
 	}
 
 	const { preprocess, compile } = await import('svelte/compiler');
-	const trace = await loadTraceMapping();
 
 	const srcDir = opts.srcDir ?? (existsSync(join(cwd, 'src')) ? join(cwd, 'src') : cwd);
 	const componentFiles = walk(srcDir, (n) => extensions.some((ext) => n.endsWith(ext)));
@@ -176,12 +181,12 @@ export async function nornsCheck(opts = {}) {
 			if (opts.warnings) {
 				for (const w of result.warnings ?? []) {
 					warnings.push(
-						svelteDiagnostic(w, rel(file), source, processed, trace, w.code, w.message)
+						svelteDiagnostic(w, rel(file), source, processed, w.code, w.message)
 					);
 				}
 			}
 		} catch (e) {
-			errors.push(svelteDiagnostic(e, rel(file), source, processed, trace, e.code, e.message));
+			errors.push(svelteDiagnostic(e, rel(file), source, processed, e.code, e.message));
 		}
 	}
 
@@ -238,33 +243,16 @@ function preprocessError(e, file, source) {
  * @param {any} e Svelte CompileError or warning
  * @returns {CheckDiagnostic}
  */
-function svelteDiagnostic(e, file, source, processed, trace, code, message) {
+function svelteDiagnostic(e, file, source, processed, code, message) {
 	const start = e.start ?? null;
 	let line = start?.line ?? null;
 	let column = start?.column != null ? start.column + 1 : null;
 	let mapped = false;
 
-	if (line && processed?.map && trace) {
-		try {
-			const map = new trace.TraceMap(processed.map);
-			const pos = trace.originalPositionFor(map, { line, column: (start.column ?? 1) - 0 });
-			if (pos && pos.line != null) {
-				line = pos.line;
-				column = pos.column != null ? pos.column + 1 : null;
-				mapped = true;
-			}
-		} catch {
-			// no usable map — fall through with preprocessed positions
-		}
-	}
-
-	// A source map that maps back to the same line of a Pug-rendered
-	// template is only trustworthy when the mapped line actually contains
-	// the offending text; otherwise stay honest and say "unmapped".
-	if (mapped) {
-		const srcLine = source.split('\n')[line - 1] ?? '';
-		const outLine = processed.code.split('\n')[start.line - 1] ?? '';
-		if (!srcLine.trim() || (outLine.trim() && !looksRelated(srcLine, outLine))) mapped = false;
+	const pos = line ? originalPosition(processed?.map, line, start.column ?? 0) : null;
+	if (pos) {
+		({ line, column } = pos);
+		mapped = true;
 	}
 
 	const frame = mapped
@@ -285,20 +273,6 @@ function svelteDiagnostic(e, file, source, processed, trace, code, message) {
 		frame,
 		mapped
 	};
-}
-
-/** Heuristic: do two lines share a meaningful token? */
-function looksRelated(a, b) {
-	const tokens = (s) =>
-		new Set(
-			s
-				.split(/[^\w$.-]+/)
-				.map((t) => t.trim())
-				.filter((t) => t.length >= 3)
-		);
-	const ta = tokens(a);
-	for (const t of tokens(b)) if (ta.has(t)) return true;
-	return false;
 }
 
 /**

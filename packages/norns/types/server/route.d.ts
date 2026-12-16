@@ -104,7 +104,7 @@ export type RouteOptions = {
     /**
      * GET/HEAD response caching: sets
      * `Cache-Control` + `ETag`, answers `If-None-Match` with 304, and on
-     * Cloudflare Workers (`event.platform.caches`) also stores the encoded body
+     * Cloudflare Workers (the global `caches`) also stores the encoded body
      * in the edge cache so the handler and the serializer run once per TTL
      */
     cache?: RouteCache;

@@ -1,9 +1,14 @@
 /** @typedef {import('@sveltejs/kit/hooks').HandleServerError} HandleServerError */
 /**
- * Default `handleError` implementation: logs unexpected (`kind: 'unknown'`)
- * errors with request context and keeps SvelteKit's default client payload.
- * Expected `error(...)` throws, framework errors (404s) and validation errors
- * pass through unlogged.
+ * Default `handleError` implementation: logs unexpected errors with request
+ * context and lets SvelteKit build the safe client payload.
+ *
+ * SvelteKit 3 calls `handleError` for every error, not just unexpected ones.
+ * Only `kind: 'unknown'` errors (thrown by app code or code it calls) are
+ * logged; `error(...)` throws, framework errors such as 404s and validation
+ * errors pass through untouched. Returning nothing keeps SvelteKit's
+ * defaults: the `error(...)` body, the framework status and message, or
+ * `500` / `'Internal Error'` for unknown errors.
  *
  * Apps can wrap this or replace it via `boot({ handleError: custom })`.
  *
