@@ -21,6 +21,9 @@ export function createApp(): Container;
  *   });
  *   export const { handle, handleError, container } = app;
  *
+ * A small feature can be one file, `server/public.c`: include it in the glob
+ * (`{module,public}.c`). It needs a default export only to bind something.
+ *
  * Each `module.c` must default-export a function `(app) -> ...` that calls
  * `app.bind(...)` / `app.single(...)` / `app.migrations(...)`.
  *
@@ -28,7 +31,9 @@ export function createApp(): Container;
  *   features?: Record<string, FeatureModule | unknown>,
  *   extraHandle?: import('@sveltejs/kit/hooks').Handle | import('@sveltejs/kit/hooks').Handle[],
  *   handleError?: import('@sveltejs/kit/hooks').HandleServerError,
- *   serializer?: import('./route.js').Serializer | null
+ *   serializer?: import('./route.js').Serializer | null,
+ *   can?: (user: any, name: string, ctx: import('./guard.js').RequestContext) => boolean | Promise<boolean>,
+ *   audit?: (entry: import('./guard.js').AuditEntry, ctx: import('./guard.js').RequestContext) => any
  * }} [opts]
  * @returns {Promise<{
  *   container: Container,
@@ -41,6 +46,8 @@ export function boot(opts?: {
     extraHandle?: import("@sveltejs/kit/hooks").Handle | import("@sveltejs/kit/hooks").Handle[];
     handleError?: import("@sveltejs/kit/hooks").HandleServerError;
     serializer?: import("./route.js").Serializer | null;
+    can?: (user: any, name: string, ctx: import("./guard.js").RequestContext) => boolean | Promise<boolean>;
+    audit?: (entry: import("./guard.js").AuditEntry, ctx: import("./guard.js").RequestContext) => any;
 }): Promise<{
     container: Container;
     handle: import("@sveltejs/kit/hooks").Handle;

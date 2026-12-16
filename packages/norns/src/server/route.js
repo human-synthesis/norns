@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { assertCan, audited, checkCan, parseQuery } from './guard.js';
 import { validate, ValidationError } from './validate.js';
 
 /** @typedef {import('@sveltejs/kit').RequestEvent} RequestEvent */
@@ -42,6 +43,8 @@ import { validate, ValidationError } from './validate.js';
  *   `Cache-Control` + `ETag`, answers `If-None-Match` with 304, and on
  *   Cloudflare Workers (the global `caches`) also stores the encoded body
  *   in the edge cache so the handler and the serializer run once per TTL
+ * @property {import('./guard.js').Can} [can] who may call it; checked before anything is read
+ * @property {import('./guard.js').Audit} [audit] entry for the audit log, written only after success
  * @property {(ctx: RouteContext) => any | Promise<any>} handler
  */
 
@@ -87,10 +90,17 @@ export function route(opts) {
 	if (cache !== undefined && !(Number.isFinite(cache?.ttl) && cache.ttl > 0)) {
 		throw new Error('route(): `cache.ttl` must be a positive number of seconds');
 	}
+	assertCan(opts, 'route()');
+	if (opts.can !== undefined && cache && !cache.private) {
+		throw new Error('route(): a response behind `can` must use `cache: { private: true }`');
+	}
 	const hasOwnSerializer = 'serializer' in opts;
 
 	return async (event) => {
 		const container = event.locals.container;
+		const ctx = { container, event, user: event.locals.user };
+		await checkCan(opts.can, ctx);
+
 		// Resolved per request so boot({ serializer }) applies regardless of
 		// module evaluation order.
 		const serializer = hasOwnSerializer ? opts.serializer : defaultSerializer;
@@ -116,26 +126,8 @@ export function route(opts) {
 			}
 		}
 
-		let query;
-		if (querySchema !== undefined) {
-			const raw = Object.fromEntries(event.url.searchParams);
-			try {
-				query = validate(querySchema, raw);
-			} catch (e) {
-				if (e instanceof ValidationError) {
-					throw error(400, e.message, { issues: e.issues });
-				}
-				throw e;
-			}
-		}
-
-		const result = await handler({
-			input,
-			query,
-			container,
-			event,
-			user: event.locals.user
-		});
+		const query = parseQuery(querySchema, event.url);
+		const result = await audited(opts.audit, ctx, input, () => handler({ ...ctx, input, query }));
 
 		let response;
 		if (result instanceof Response) response = result;
@@ -149,8 +141,8 @@ export function route(opts) {
 		response = await withCacheHeaders(response, cache);
 		if (edge && key) {
 			const put = edge.put(key, response.clone()).catch(() => {});
-			const ctx = event.platform?.context;
-			if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(put);
+			const worker = event.platform?.context;
+			if (worker && typeof worker.waitUntil === 'function') worker.waitUntil(put);
 			else await put;
 		}
 		return conditional(withHeader(response, 'x-norns-cache', 'miss'), event.request);

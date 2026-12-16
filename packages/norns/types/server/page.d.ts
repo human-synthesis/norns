@@ -1,17 +1,23 @@
 export namespace page {
     /**
-     * Wrap a SvelteKit `load`.
+     * Wrap a SvelteKit `load`. `can` is checked first; `query` takes the same
+     * schemas as in `route()`, such as `listQuery()`.
      *
      * @template T
-     * @param {{ handler: (ctx: LoadContext) => T }} opts
+     * @template [Q=any]
+     * @param {{ can?: import('./guard.js').Can, query?: Schema<Q>, handler: (ctx: LoadContext<Q>) => T }} opts
      * @returns {(event: ServerLoadEvent) => Promise<Awaited<T>>}
      */
-    function load<T>(opts: {
-        handler: (ctx: LoadContext) => T;
+    function load<T, Q = any>(opts: {
+        can?: import("./guard.js").Can;
+        query?: Schema<Q>;
+        handler: (ctx: LoadContext<Q>) => T;
     }): (event: ServerLoadEvent) => Promise<Awaited<T>>;
     /**
-     * Wrap a SvelteKit `actions` object. Each action takes `{ input?, run }`
-     * — `input` is a schema, `run` is the handler.
+     * Wrap a SvelteKit `actions` object. Each action takes
+     * `{ can?, input?, audit?, run }`: who may, the schema, what to log after
+     * success, and the handler. `opts.can` covers every action that has no `can`
+     * of its own.
      *
      * The body is read with the same reader as `route()`, so the app-wide
      * serializer's `parseBody` applies here too. Note that SvelteKit itself
@@ -22,9 +28,12 @@ export namespace page {
      * @template I parsed input per action
      * @template S the actions themselves, for the type of their results
      * @param {{ [K in keyof I]: Action<I[K]> } & S} spec
+     * @param {{ can?: import('./guard.js').Can }} [opts]
      * @returns {{ [K in keyof S]: S[K] extends { run: (...args: any[]) => infer R } ? WrappedAction<R> : never }}
      */
-    function actions<I, S>(spec: { [K in keyof I]: Action<I[K]>; } & S): { [K in keyof S]: S[K] extends {
+    function actions<I, S>(spec: { [K in keyof I]: Action<I[K]>; } & S, opts?: {
+        can?: import("./guard.js").Can;
+    }): { [K in keyof S]: S[K] extends {
         run: (...args: any[]) => infer R;
     } ? WrappedAction<R> : never; };
 }
@@ -44,6 +53,8 @@ export type Schema<T> = {
 } | ((raw: any) => T);
 export type Action<Input> = {
     input?: Schema<Input>;
+    can?: import("./guard.js").Can;
+    audit?: import("./guard.js").Audit;
     run: (ctx: ActionContext<Input>) => any;
 };
 /**
@@ -56,7 +67,11 @@ export type WrappedAction<Output> = (event: RequestEvent) => Promise<Awaited<Out
         values: any;
     };
 }>;
-export type LoadContext = {
+export type LoadContext<Query = any> = {
+    /**
+     * the URL's parameters, through `query`
+     */
+    query: Query;
     container: Container;
     event: ServerLoadEvent;
     params: ServerLoadEvent["params"];

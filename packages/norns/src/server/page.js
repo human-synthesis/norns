@@ -1,6 +1,7 @@
 import { fail } from '@sveltejs/kit';
 import { validate, ValidationError } from './validate.js';
 import { readBody, getSerializer } from './route.js';
+import { assertCan, audited, checkCan, parseQuery } from './guard.js';
 
 /** @typedef {import('@sveltejs/kit').ServerLoadEvent} ServerLoadEvent */
 /** @typedef {import('@sveltejs/kit').RequestEvent} RequestEvent */
@@ -16,7 +17,12 @@ import { readBody, getSerializer } from './route.js';
 
 /**
  * @template Input
- * @typedef {{ input?: Schema<Input>, run: (ctx: ActionContext<Input>) => any }} Action
+ * @typedef {{
+ *   input?: Schema<Input>,
+ *   can?: import('./guard.js').Can,
+ *   audit?: import('./guard.js').Audit,
+ *   run: (ctx: ActionContext<Input>) => any
+ * }} Action
  */
 
 /**
@@ -27,7 +33,9 @@ import { readBody, getSerializer } from './route.js';
  */
 
 /**
+ * @template [Query=any]
  * @typedef {Object} LoadContext
+ * @property {Query} query the URL's parameters, through `query`
  * @property {Container} container
  * @property {ServerLoadEvent} event
  * @property {ServerLoadEvent['params']} params
@@ -52,30 +60,32 @@ import { readBody, getSerializer } from './route.js';
  */
 export const page = {
 	/**
-	 * Wrap a SvelteKit `load`.
+	 * Wrap a SvelteKit `load`. `can` is checked first; `query` takes the same
+	 * schemas as in `route()`, such as `listQuery()`.
 	 *
 	 * @template T
-	 * @param {{ handler: (ctx: LoadContext) => T }} opts
+	 * @template [Q=any]
+	 * @param {{ can?: import('./guard.js').Can, query?: Schema<Q>, handler: (ctx: LoadContext<Q>) => T }} opts
 	 * @returns {(event: ServerLoadEvent) => Promise<Awaited<T>>}
 	 */
 	load(opts) {
 		if (typeof opts?.handler !== 'function') {
 			throw new Error('page.load(): `handler` is required');
 		}
+		assertCan(opts, 'page.load()');
 		return async (event) => {
-			return await opts.handler({
-				container: event.locals.container,
-				event,
-				params: event.params,
-				url: event.url,
-				user: event.locals.user
-			});
+			const ctx = { container: event.locals.container, event, user: event.locals.user };
+			await checkCan(opts.can, ctx);
+			const query = parseQuery(opts.query, event.url);
+			return await opts.handler({ ...ctx, query, params: event.params, url: event.url });
 		};
 	},
 
 	/**
-	 * Wrap a SvelteKit `actions` object. Each action takes `{ input?, run }`
-	 * — `input` is a schema, `run` is the handler.
+	 * Wrap a SvelteKit `actions` object. Each action takes
+	 * `{ can?, input?, audit?, run }`: who may, the schema, what to log after
+	 * success, and the handler. `opts.can` covers every action that has no `can`
+	 * of its own.
 	 *
 	 * The body is read with the same reader as `route()`, so the app-wide
 	 * serializer's `parseBody` applies here too. Note that SvelteKit itself
@@ -86,16 +96,21 @@ export const page = {
 	 * @template I parsed input per action
 	 * @template S the actions themselves, for the type of their results
 	 * @param {{ [K in keyof I]: Action<I[K]> } & S} spec
+	 * @param {{ can?: import('./guard.js').Can }} [opts]
 	 * @returns {{ [K in keyof S]: S[K] extends { run: (...args: any[]) => infer R } ? WrappedAction<R> : never }}
 	 */
-	actions(spec) {
+	actions(spec, opts = {}) {
+		assertCan(opts, 'page.actions()');
 		/** @type {Record<string, (event: RequestEvent) => Promise<any>>} */
 		const out = {};
 		for (const [name, def] of Object.entries(spec)) {
 			if (typeof def?.run !== 'function') {
 				throw new Error(`page.actions(): action "${name}" missing \`run\` function`);
 			}
+			assertCan(def, `page.actions(): action "${name}"`);
 			out[name] = async (event) => {
+				const ctx = { container: event.locals.container, event, user: event.locals.user };
+				await checkCan(def.can ?? opts.can, ctx);
 				let raw = null;
 				let input;
 				if (def.input !== undefined) {
@@ -109,12 +124,7 @@ export const page = {
 						throw e;
 					}
 				}
-				return def.run({
-					input,
-					container: event.locals.container,
-					event,
-					user: event.locals.user
-				});
+				return audited(def.audit, ctx, input, () => def.run({ ...ctx, input }));
 			};
 		}
 		return /** @type {any} */ (out);

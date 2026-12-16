@@ -78,6 +78,7 @@ const DEFAULT_HELPERS = [
 			'page',
 			'listQuery',
 			'listResult',
+			'resource',
 			'validate',
 			'ValidationError',
 			'betterSqlite',

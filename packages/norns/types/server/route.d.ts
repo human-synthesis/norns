@@ -108,5 +108,13 @@ export type RouteOptions = {
      * in the edge cache so the handler and the serializer run once per TTL
      */
     cache?: RouteCache;
+    /**
+     * who may call it; checked before anything is read
+     */
+    can?: import("./guard.js").Can;
+    /**
+     * entry for the audit log, written only after success
+     */
+    audit?: import("./guard.js").Audit;
     handler: (ctx: RouteContext) => any | Promise<any>;
 };

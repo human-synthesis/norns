@@ -5,6 +5,8 @@ export { contextHandle } from './handle/context.js';
 export { errorHandle } from './handle/error.js';
 export { route, readBody, setSerializer, getSerializer } from './route.js';
 export { page } from './page.js';
+export { setCan, setAudit } from './guard.js';
+export { resource } from './resource.js';
 export { listQuery, listResult } from './list.js';
 export { validate, ValidationError } from './validate.js';
 export { betterSqlite, d1, libsql, postgres, withTransaction } from './db.js';
