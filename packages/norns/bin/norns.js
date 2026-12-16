@@ -15,6 +15,9 @@ import { nornsLint, printFindings, countFindings } from '../src/lint.js';
 import { nornsDiag, nornsDiagTemplate } from '../src/diag.js';
 import { nornsCheck, printCheck, loadSvelteConfig } from '../src/check.js';
 import { nornsVerify } from '../src/verify.js';
+import { nornsMap, printMap } from '../src/map.js';
+import { nornsUi } from '../src/ui.js';
+import { nornsReview, printReview } from '../src/review.js';
 
 const FRAMEWORK_PKGS = ['@human-synthesis/norns-core', '@human-synthesis/norns'];
 
@@ -330,6 +333,17 @@ async function verifyCommand() {
 	process.exit(ok ? 0 : 1);
 }
 
+/** Run a command that prints text, or data with `--json`. */
+function report(name, flags, data, print) {
+	try {
+		const result = data();
+		console.log(flags.has('--json') ? JSON.stringify(result, null, 2) : print(result));
+	} catch (err) {
+		console.error(`norns ${name}: ${err.message}`);
+		process.exit(1);
+	}
+}
+
 async function diagCommand(args, flags) {
 	const file = args[0];
 	if (!file) {
@@ -384,6 +398,15 @@ switch (cmd) {
 	case 'verify':
 		verifyCommand();
 		break;
+	case 'map':
+		report('map', flags, () => nornsMap(process.cwd(), args[0]), (map) => printMap(map, !!args[0]));
+		break;
+	case 'ui':
+		report('ui', flags, () => nornsUi(process.cwd(), args[0]), String);
+		break;
+	case 'review':
+		report('review', flags, () => nornsReview(process.cwd(), args[0]), printReview);
+		break;
 	case 'diag':
 		diagCommand(args, flags);
 		break;
@@ -404,6 +427,10 @@ Commands:
         --no-types --warnings --json skip the type check; list compiler warnings; machine output
         --update-baseline            accept today's type errors (norns-check-baseline.json); only new ones fail
   verify                             lint, check, test and build; prints only what fails
+  map [feature] [--json]             what each feature offers, every route and who may use it
+  ui [Component]                     props of a UI component and an example; without a name, the list
+  review [commit] [--json]           permissions, routes, SQL, migrations and public functions changed since
+                                     a commit (default HEAD); what needs a look first is marked !
   diag <file>                        print the JS Civet compiles a .c/.civet/.n script to
   diag --template <file.n>           print the Svelte source the compiler sees after Pug/Civet/auto-import preprocessing
 

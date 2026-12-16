@@ -305,10 +305,17 @@ norns check <files> | --changed    # only these files, or those changed since th
 norns check --no-types             # compile only
 norns check --update-baseline      # accept today's type errors; from then on only new ones fail
 norns verify                       # lint, check, test, build; prints only what fails
+norns map [feature]                # what each feature offers, every route and who may use it
+norns ui [Component]               # props of a UI component and an example
+norns review [commit]              # permissions, routes, SQL, migrations and public functions a change touches
 norns diag <file>                  # the JS Civet emits for a .c / .civet / .n script block
 norns diag --template <file.n>     # the Svelte source the compiler sees after Pug / Civet / auto-import preprocessing
 norns migrate status | up | create <feature>/<name>
 ```
+
+`norns lint` also keeps feature folders apart: other code may import a feature only through `server/public`, `shared/` or `ui/`; `shared/` and `ui/` never import `server/`; a container token has one owner. Files over 500 lines and lines over 200 characters are listed, not refused. `norns review` puts a lost permission check first and marks what needs a look with `!`.
+
+A UI package shows up in `norns ui` when its `package.json` has `"norns": { "types": "./src/types", "examples": "./src/examples.json" }`.
 
 Before calling a change done: `norns verify`, then `curl` through `dev`. `lint` catches the known traps (`isnt`, `:= $state` reassigned, `+each` with `of`, leading `{` in Pug, `#{}` interpolation); `check` is the full compile. Pug, Civet and Svelte errors all point at the line you wrote; `diag --template` shows the Svelte source behind one, when the message alone is not enough. `svelte-check` never reads `.n` / `.c` by itself, so running it directly is not a pass signal for Norns code.
 

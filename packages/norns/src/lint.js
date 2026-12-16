@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { lintBoundaries } from './boundaries.js';
 
 export const SKIP_DIRS = new Set([
 	'node_modules',
@@ -67,6 +68,29 @@ function stripStrings(line) {
 	return out;
 }
 
+/** What follows the bracket that opens `text`, or '' when it does not close. */
+function afterParens(text) {
+	let depth = 0;
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === '(') depth++;
+		else if (text[i] === ')' && --depth === 0) return text.slice(i + 1);
+	}
+	return '';
+}
+
+const MAX_LINES = 500;
+const MAX_WIDTH = 200;
+
+/** Files and lines too long to review, one finding each per file. */
+function lintSize(file, content) {
+	const lines = content.split('\n');
+	const out = [];
+	if (lines.length > MAX_LINES) out.push({ file, line: 1, severity: 'warning', rule: 'size/long-file', msg: `${lines.length} lines. Over ${MAX_LINES} a file is hard to review: split it.` });
+	const wide = lines.flatMap((l, i) => (l.length > MAX_WIDTH ? [i + 1] : []));
+	if (wide.length) out.push({ file, line: wide[0], severity: 'warning', rule: 'size/long-line', msg: `${wide.length} line(s) over ${MAX_WIDTH} characters: ${wide.slice(0, 8).join(', ')}${wide.length > 8 ? ', …' : ''}` });
+	return out;
+}
+
 /**
  * Civet rules. Runs over a whole `.c` / `.civet` file, or over the body of
  * a `<script>` block in a `.n` / `.svelte` file (with `lineOffset` set to
@@ -86,7 +110,13 @@ function lintCivetSource(file, content, lineOffset = 0) {
 		const ln = lines[i];
 		const lineNo = i + 1 + lineOffset;
 		const trimmed = ln.trim();
-		if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#')) continue;
+		if (!trimmed || trimmed.startsWith('//')) continue;
+		// `# text` is a length lookup in Civet, not a comment.
+		if (/^#(\s|#)/.test(trimmed)) {
+			out.push({ file, line: lineNo, severity: 'error', rule: 'civet/hash-comment', msg: '`#` does not start a comment in Civet. Use `//`.' });
+			continue;
+		}
+		if (trimmed.startsWith('#')) continue;
 
 		const codeOnly = stripStrings(ln);
 
@@ -132,6 +162,31 @@ function lintCivetSource(file, content, lineOffset = 0) {
 				}
 			}
 		}
+
+		const report = (rule, msg, severity = 'error') => out.push({ file, line: lineNo, severity, rule, msg });
+
+		// A variable named `loop` starts Civet's infinite-loop statement.
+		if (/^\s*loop\s*(:=|\.=|=(?!=))/.test(codeOnly)) report('civet/keyword-name', '`loop` is a Civet keyword: the parse fails on the next token. Use another name.');
+
+		// Compiled runes use these names; server rendering then fails.
+		if (file.endsWith('.n') && /^\t?(state|derived|effect)\s*(:=|\.=)/.test(codeOnly)) report('svelte/rune-name', 'A variable named like a rune collides with the compiled code. Use another name.');
+
+		// `if (a)[k]`: the condition ends at its `)`.
+		if (/^\s*(if|unless|while)\s*\(/.test(codeOnly) && /^[.[]/.test(afterParens(codeOnly.slice(codeOnly.indexOf('(')))))
+			report('civet/paren-condition', 'A condition in parentheses ends at its `)`; what follows becomes the body. Name the value first, or drop the parentheses.');
+
+		// `type` as a method starts a TypeScript alias.
+		if (/^\s+type\s*(\(.*\)\s*(:|=>|$)|:\s*(async\s*)?\(.*=>)/.test(codeOnly)) report('civet/type-key', 'A method named `type` starts a TypeScript alias declaration. Name it `getType`.');
+
+		// `f` + an indented object whose first line is a spread.
+		if (/^(export\s+)?[\w$]+\s*:?=\s*[\w$.]+\s*$/.test(codeOnly) && /^\s+\.\.\./.test(lines[i + 1] ?? ''))
+			out.push({ file, line: lineNo + 1, severity: 'error', rule: 'civet/leading-spread', msg: 'A spread first in an object without braces becomes a separate argument. Wrap the object in `{ … }`.' });
+
+		// Workers refuse these at module level, in every request.
+		if (file.endsWith('.c') && /^(export\s+)?[\w$]+\s*(:=|\.=|=)\s*(await\s+)?(randomBytes|randomUUID|fetch|setTimeout|setInterval|crypto\.(getRandomValues|randomUUID|randomBytes))\b/.test(codeOnly))
+			report('workers/no-global-io', 'Cloudflare refuses random values, fetch and timers while a module loads. Do it inside a function.');
+
+		if (/\bevent\.platform\b/.test(codeOnly)) report('kit/no-platform', "SvelteKit 3 has no bindings on `event.platform`. Use `import { env } from 'cloudflare:workers'`.", 'warning');
 	}
 
 	return out;
@@ -311,6 +366,16 @@ export function nornsLint(cwd) {
 		}
 	}
 
+	const all = walk(srcDir, (n) => /\.(c|civet|n|js|ts)$/.test(n));
+	findings.push(...lintBoundaries(cwd, all));
+	for (const f of all) {
+		try {
+			findings.push(...lintSize(f, readFileSync(f, 'utf8')));
+		} catch {
+			// reported above
+		}
+	}
+
 	const viteCfg = ['vite.config.js', 'vite.config.ts', 'vite.config.mjs']
 		.map((n) => join(cwd, n))
 		.find(existsSync);
@@ -361,6 +426,19 @@ export function printFindings(findings) {
 	if (findings.length === 0) {
 		console.log('norns lint: no issues found.');
 		return { errors: 0, warnings: 0 };
+	}
+	// Size is advice, not a mistake: one short list, so that it never hides one.
+	const size = findings.filter((f) => f.rule.startsWith('size/'));
+	findings = findings.filter((f) => !f.rule.startsWith('size/'));
+	if (size.length) {
+		const of = (rule) => size.filter((f) => f.rule === rule).map((f) => f.file);
+		const line = (files, what) => files.length && console.log(`norns lint: ${files.length} file(s) with ${what}: ${files.slice(0, 5).join(', ')}${files.length > 5 ? ', … (--json lists all)' : ''}`);
+		line(of('size/long-file'), `over ${MAX_LINES} lines`);
+		line(of('size/long-line'), `lines over ${MAX_WIDTH} characters`);
+		if (!findings.length) {
+			console.log('norns lint: no mistakes found.');
+			return { errors: 0, warnings: size.length };
+		}
 	}
 	// Group by file for readability.
 	/** @type {Map<string, Finding[]>} */
