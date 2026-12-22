@@ -68,6 +68,44 @@ export function nornsConfig(overrides = {}) {
 	};
 }
 
+/** What a page may load when the app says nothing else. */
+const CSP = {
+	'default-src': ['self'],
+	// The hash is of `this.__e=event`, which Svelte writes on images rendered on the
+	// server so that a `load` before hydration is not lost. It allows that text only.
+	'script-src': ['self', 'unsafe-hashes', 'sha256-7dQwUgLau1NFCCGjfn9FsYptB6ZtWxJin6VohGIu20I='],
+	// Style attributes in rendered HTML and Svelte transitions need it.
+	'style-src': ['self', 'unsafe-inline'],
+	'img-src': ['self', 'data:', 'blob:'],
+	'font-src': ['self', 'data:'],
+	'connect-src': ['self'],
+	'object-src': ['none'],
+	'base-uri': ['self'],
+	'form-action': ['self'],
+	'frame-ancestors': ['self']
+};
+
+/**
+ * A Content-Security-Policy for SvelteKit's `csp` option: the app's own files
+ * and nothing else. SvelteKit adds the nonce of its inline script; give your
+ * own inline scripts in app.html `nonce="%sveltekit.nonce%"`.
+ *
+ *   nornsConfig({ csp: nornsCsp({ 'img-src': ['https://cdn.example.com'] }) })
+ *
+ * @param {Record<string, string[]>} [more] sources to add, per directive
+ * @returns {{ mode: 'auto', directives: Record<string, any> }}
+ */
+export function nornsCsp(more = {}) {
+	/** @type {Record<string, string[]>} */
+	const directives = Object.fromEntries(Object.entries(CSP).map(([k, v]) => [k, [...v]]));
+	for (const [name, sources] of Object.entries(more)) {
+		// A directive of its own no longer falls back to default-src: start from it.
+		const base = (directives[name] ?? (/-src(-|$)/.test(name) ? CSP['default-src'] : [])).filter((s) => s !== 'none');
+		directives[name] = [...new Set([...base, ...sources])];
+	}
+	return { mode: 'auto', directives };
+}
+
 /**
  * Return the first relative path whose file exists, or `undefined` so
  * SvelteKit falls back to its default `.js` / `.ts` resolution.

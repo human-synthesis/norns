@@ -2,8 +2,11 @@ import { sequence } from '@sveltejs/kit/hooks';
 import { Container } from './container.js';
 import { contextHandle } from './handle/context.js';
 import { errorHandle } from './handle/error.js';
-import { setSerializer } from './route.js';
-import { setAudit, setCan } from './guard.js';
+import { isDev, setDev } from './dev.js';
+import { setAccess, setAudit, setCan } from './guard.js';
+import { setLimiter } from './limit.js';
+import { setMaxBody, setSerializer } from './route.js';
+import { MAX_BODY, securityHandle } from './security.js';
 
 /**
  * Create a fresh root container with no features registered. Useful for tests
@@ -38,7 +41,18 @@ export function createApp() {
  * Each `module.c` must default-export a function `(app) -> ...` that calls
  * `app.bind(...)` / `app.single(...)` / `app.migrations(...)`.
  *
+ * `strict: true` is the policy for new apps: every route, load and action says
+ * who may use it (`can:` or `public: true`), and every response gets the
+ * security headers and a body limit. `norns lint` reads the same switch and
+ * reports breaches of the policy as errors. `access` and `security` set the two
+ * halves one by one.
+ *
  * @param {{
+ *   strict?: boolean,
+ *   access?: 'open' | 'explicit',
+ *   security?: boolean | import('./security.js').SecurityOptions,
+ *   limiter?: import('./limit.js').Limiter,
+ *   dev?: boolean,
  *   features?: Record<string, FeatureModule | unknown>,
  *   extraHandle?: import('@sveltejs/kit/hooks').Handle | import('@sveltejs/kit/hooks').Handle[],
  *   handleError?: import('@sveltejs/kit/hooks').HandleServerError,
@@ -63,6 +77,15 @@ export async function boot(opts = {}) {
 	if (opts.can !== undefined) setCan(opts.can);
 	if (opts.audit !== undefined) setAudit(opts.audit);
 
+	// Before the first `await`, so that it is set when SvelteKit loads a route.
+	const access = opts.access ?? (opts.strict ? 'explicit' : undefined);
+	if (access !== undefined) setAccess(access);
+	const security = opts.security ?? opts.strict ?? false;
+	const secure = security === true ? {} : security;
+	if (secure) setMaxBody(secure.maxBody ?? MAX_BODY);
+	if (opts.limiter !== undefined) setLimiter(opts.limiter);
+	if (opts.dev !== undefined) setDev(opts.dev);
+
 	if (opts.features) {
 		for (const [path, mod] of Object.entries(opts.features)) {
 			const register = /** @type {ModuleRegister | undefined} */ (
@@ -85,7 +108,7 @@ export async function boot(opts = {}) {
 			: [opts.extraHandle]
 		: [];
 
-	const handle = sequence(contextHandle(container), ...extras);
+	const handle = sequence(contextHandle(container), ...(secure ? [securityHandle({ dev: isDev(), ...secure })] : []), ...extras);
 	const handleError = opts.handleError ?? errorHandle();
 
 	return { container, handle, handleError };

@@ -9,15 +9,21 @@ import {
 	openSqliteDb,
 	getApplied,
 	applyMigrations,
+	acceptChecksums,
+	verifyApplied,
 	createMigration
 } from '../src/migrate.js';
-import { nornsLint, printFindings, countFindings } from '../src/lint.js';
+import { parseArgs } from 'node:util';
+import { nornsLint, lintBaseline, printFindings, countFindings } from '../src/lint.js';
 import { nornsDiag, nornsDiagTemplate } from '../src/diag.js';
 import { nornsCheck, printCheck, loadSvelteConfig } from '../src/check.js';
 import { nornsVerify } from '../src/verify.js';
 import { nornsMap, printMap } from '../src/map.js';
 import { nornsUi } from '../src/ui.js';
 import { nornsReview, printReview } from '../src/review.js';
+import { nornsSecurity, printSecurity } from '../src/security.js';
+import { nornsNew } from '../src/scaffold.js';
+import { installHooks } from '../src/hooks.js';
 
 const FRAMEWORK_PKGS = ['@human-synthesis/norns-core', '@human-synthesis/norns'];
 
@@ -214,6 +220,8 @@ function migrateCommand(rest) {
 				return runMigrateStatus(cwd);
 			case 'up':
 				return runMigrateUp(cwd);
+			case 'accept':
+				return runMigrateAccept(cwd, rest[1]);
 			case 'create': {
 				const file = createMigration(cwd, rest[1]);
 				console.log(`Created ${file}`);
@@ -221,7 +229,7 @@ function migrateCommand(rest) {
 			}
 			default:
 				console.error(`norns migrate: unknown subcommand "${sub}"`);
-				console.error('Usage: norns migrate <status|up|create <feature>/<name>>');
+				console.error('Usage: norns migrate <status|up|create <feature>/<name>|accept <feature>/<file>>');
 				process.exit(1);
 		}
 	} catch (err) {
@@ -238,11 +246,13 @@ function runMigrateStatus(cwd) {
 	}
 	const db = openTargetDb(cwd);
 	const applied = getApplied(db);
+	const { changed, missing } = verifyApplied(db, all);
 	console.log(`Found ${all.length} migration(s):`);
 	for (const m of all) {
-		const tag = applied.has(m.id) ? '[applied]' : '[pending]';
+		const tag = changed.includes(m.id) ? '[CHANGED]' : applied.has(m.id) ? '[applied]' : '[pending]';
 		console.log(`  ${tag} ${m.id}`);
 	}
+	for (const id of missing) console.log(`  [NO FILE] ${id}`);
 	const pending = all.filter((m) => !applied.has(m.id)).length;
 	console.log(`\n${pending} pending, ${all.length - pending} applied.`);
 }
@@ -254,6 +264,17 @@ function runMigrateUp(cwd) {
 		return;
 	}
 	const db = openTargetDb(cwd);
+	const { changed, unknown } = verifyApplied(db, all);
+	if (changed.length) {
+		console.error(
+			`Edited after they were applied: ${changed.join(', ')}.\n` +
+				'The edit is not in this database, and nothing was applied. Restore the file and put the change in a new\n' +
+				'migration, or, when the database is right as it is: norns migrate accept <feature>/<file>'
+		);
+		process.exit(1);
+	}
+	// Applied before checksums were kept: from now on they are.
+	acceptChecksums(db, unknown);
 	const applied = getApplied(db);
 	const pending = all.filter((m) => !applied.has(m.id));
 	if (pending.length === 0) {
@@ -273,19 +294,31 @@ function runMigrateUp(cwd) {
 	console.log('Done.');
 }
 
+function runMigrateAccept(cwd, name) {
+	const db = openTargetDb(cwd);
+	const m = listMigrations(cwd).find((x) => x.id === name?.replace(/\.sql$/, ''));
+	if (!m || !getApplied(db).has(m.id)) throw new Error(`norns migrate accept <feature>/<file>: "${name ?? ''}" is not an applied migration (see norns migrate status)`);
+	acceptChecksums(db, [m]);
+	console.log(`Accepted ${m.id} as it is now.`);
+}
+
 function openTargetDb(cwd) {
 	const target = resolveDatabaseUrl(cwd);
 	return openSqliteDb(cwd, target.path);
 }
 
 function lintCommand(args, flags) {
-	const findings = nornsLint(process.cwd());
+	const cwd = process.cwd();
+	const update = flags.has('--update-baseline');
+	const { findings, known, stale } = lintBaseline(cwd, nornsLint(cwd, flags.has('--strict') ? { strict: true } : {}), { update });
 	if (flags.has('--json')) {
 		const { errors, warnings } = countFindings(findings);
 		console.log(JSON.stringify({ ok: errors === 0, errors, warnings, findings }, null, 2));
 		process.exit(errors > 0 ? 1 : 0);
 	}
 	const { errors } = printFindings(findings);
+	if (known) console.log(`norns lint: ${known} breach(es) of the security policy ${update ? 'accepted in' : 'known from'} norns-lint-baseline.json.`);
+	if (stale) console.log(`norns lint: ${stale} entr${stale === 1 ? 'y' : 'ies'} in norns-lint-baseline.json no longer occur: run norns lint --update-baseline to drop them.`);
 	process.exit(errors > 0 ? 1 : 0);
 }
 
@@ -328,9 +361,44 @@ async function checkCommand(args, flags) {
 	process.exit(errors > 0 ? 1 : 0);
 }
 
-async function verifyCommand() {
-	const ok = await nornsVerify(process.cwd());
+async function verifyCommand(flags) {
+	const ok = await nornsVerify(process.cwd(), console.log, { changed: flags.has('--changed') });
 	process.exit(ok ? 0 : 1);
+}
+
+async function securityCommand(args, flags) {
+	try {
+		const result = await nornsSecurity(process.cwd(), { audit: !flags.has('--no-audit'), base: args[0] });
+		console.log(flags.has('--json') ? JSON.stringify(result, null, 2) : printSecurity(result));
+		process.exit(result.ok ? 0 : 1);
+	} catch (err) {
+		console.error(`norns security: ${err.message}`);
+		process.exit(2);
+	}
+}
+
+function newCommand(rest) {
+	try {
+		const { values, positionals } = parseArgs({
+			args: rest,
+			allowPositionals: true,
+			options: {
+				can: { type: 'string' },
+				owner: { type: 'string' },
+				public: { type: 'boolean' },
+				'signed-in': { type: 'boolean' },
+				page: { type: 'boolean' },
+				dry: { type: 'boolean' }
+			}
+		});
+		const [kind, ...args] = positionals;
+		const { files, notes } = nornsNew(process.cwd(), kind, args, { ...values, signedIn: values['signed-in'] });
+		console.log(`${values.dry ? 'Would write' : 'Wrote'}:\n${files.map((f) => `  ${f}`).join('\n')}`);
+		if (notes.length) console.log(`\nStill to do:\n${notes.map((n) => `  - ${n}`).join('\n')}`);
+	} catch (err) {
+		console.error(`norns new: ${err.message}`);
+		process.exit(1);
+	}
 }
 
 /** Run a command that prints text, or data with `--json`. */
@@ -396,7 +464,16 @@ switch (cmd) {
 		checkCommand(args, flags);
 		break;
 	case 'verify':
-		verifyCommand();
+		verifyCommand(flags);
+		break;
+	case 'security':
+		securityCommand(args, flags);
+		break;
+	case 'new':
+		newCommand(rest);
+		break;
+	case 'hooks':
+		console.log(`norns hooks: ${installHooks(process.cwd())}`);
 		break;
 	case 'map':
 		report('map', flags, () => nornsMap(process.cwd(), args[0]), (map) => printMap(map, !!args[0]));
@@ -421,12 +498,27 @@ Commands:
   migrate status                     list applied + pending migrations
   migrate up                         apply pending migrations
   migrate create <feature>/<name>    scaffold a new SQL migration
-  lint [--json]                      scan .c/.civet/.n (templates + script blocks) and vite.config for known pitfalls
+  migrate accept <feature>/<file>    keep an applied migration that was edited since; \`up\` refuses until then
+  new resource <name> [field:type…]  table, schema, API routes, migration and test. Types: string text email url
+                                     number integer boolean; "body:text?" is optional
+        --owner <column>             each row belongs to a user, and only they reach it
+  new route <path> [--page]          an endpoint, or a page with its load
+        --can <permission> | --signed-in | --public    who may use it; required for resource and route
+  new feature <name> [field:type…]   feature folder: schema, repo, service, public, test
+        --dry                        only list the files
+  hooks                              run \`verify --changed\` before each git commit
+  lint [--json]                      scan .c/.civet/.n (templates + script blocks) and vite.config for known pitfalls,
+                                     and for breaches of the security policy
+        --strict                     breaches are errors, as in an app with boot({ strict: true })
+        --update-baseline            accept today's breaches (norns-lint-baseline.json); only new ones are reported
   check [files] [--changed]          compile every .n/.c/.civet, type-check and check container tokens; or only
                                      the given files, or those changed since the last commit
         --no-types --warnings --json skip the type check; list compiler warnings; machine output
         --update-baseline            accept today's type errors (norns-check-baseline.json); only new ones fail
-  verify                             lint, check, test and build; prints only what fails
+  verify                             lint, check, test, build and security; prints only what fails
+        --changed                    fast round: checks changed files, no build, no dependency audit
+  security [commit] [--no-audit] [--json]
+                                     policy breaches, risky changes since a commit, vulnerable dependencies
   map [feature] [--json]             what each feature offers, every route and who may use it
   ui [Component]                     props of a UI component and an example; without a name, the list
   review [commit] [--json]           permissions, routes, SQL, migrations and public functions changed since

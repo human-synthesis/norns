@@ -1,23 +1,31 @@
 export namespace page {
     /**
-     * Wrap a SvelteKit `load`. `can` is checked first; `query` takes the same
-     * schemas as in `route()`, such as `listQuery()`.
+     * Wrap a SvelteKit `load`. `can` is checked first (`public: true` says that
+     * everyone may); `query` takes the same schemas as in `route()`, such as
+     * `listQuery()`.
      *
      * @template T
      * @template [Q=any]
-     * @param {{ can?: import('./guard.js').Can, query?: Schema<Q>, handler: (ctx: LoadContext<Q>) => T }} opts
+     * @param {{ can?: import('./guard.js').Can, public?: true, limit?: import('./limit.js').Limit, query?: Schema<Q>, handler: (ctx: LoadContext<Q>) => T }} opts
      * @returns {(event: ServerLoadEvent) => Promise<Awaited<T>>}
      */
     function load<T, Q = any>(opts: {
         can?: import("./guard.js").Can;
+        public?: true;
+        limit?: import("./limit.js").Limit;
         query?: Schema<Q>;
         handler: (ctx: LoadContext<Q>) => T;
     }): (event: ServerLoadEvent) => Promise<Awaited<T>>;
     /**
      * Wrap a SvelteKit `actions` object. Each action takes
-     * `{ can?, input?, audit?, run }`: who may, the schema, what to log after
-     * success, and the handler. `opts.can` covers every action that has no `can`
-     * of its own.
+     * `{ can? | public?, limit?, input?, maxBody?, echo?, audit?, run }`: who
+     * may, how often, the schema, the most bytes it reads, what to log after
+     * success, and the handler. `opts.can` (or `opts.public`) covers every
+     * action that has neither.
+     *
+     * A failed validation returns `{ errors, values }` to fill the form again.
+     * `values` leaves out files and fields named like a password or token;
+     * `echo` lists the fields to return instead, or `false` for none.
      *
      * The body is read with the same reader as `route()`, so the app-wide
      * serializer's `parseBody` applies here too. Note that SvelteKit itself
@@ -28,11 +36,12 @@ export namespace page {
      * @template I parsed input per action
      * @template S the actions themselves, for the type of their results
      * @param {{ [K in keyof I]: Action<I[K]> } & S} spec
-     * @param {{ can?: import('./guard.js').Can }} [opts]
+     * @param {{ can?: import('./guard.js').Can, public?: true }} [opts]
      * @returns {{ [K in keyof S]: S[K] extends { run: (...args: any[]) => infer R } ? WrappedAction<R> : never }}
      */
     function actions<I, S>(spec: { [K in keyof I]: Action<I[K]>; } & S, opts?: {
         can?: import("./guard.js").Can;
+        public?: true;
     }): { [K in keyof S]: S[K] extends {
         run: (...args: any[]) => infer R;
     } ? WrappedAction<R> : never; };
@@ -54,6 +63,10 @@ export type Schema<T> = {
 export type Action<Input> = {
     input?: Schema<Input>;
     can?: import("./guard.js").Can;
+    public?: true;
+    limit?: import("./limit.js").Limit;
+    maxBody?: number;
+    echo?: false | string[];
     audit?: import("./guard.js").Audit;
     run: (ctx: ActionContext<Input>) => any;
 };

@@ -1,6 +1,9 @@
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { applyBaseline, LINT_BASELINE_FILE } from './baseline.js';
 import { lintBoundaries } from './boundaries.js';
+import { withoutComments } from './outline.js';
+import { isStrict, lintPolicy, POLICY } from './policy.js';
 
 export const SKIP_DIRS = new Set([
 	'node_modules',
@@ -315,13 +318,14 @@ function lintNornFile(file, content) {
 function lintViteConfig(file, content) {
 	/** @type {Finding[]} */
 	const out = [];
-	if (!/allowedHosts\s*:\s*(true|\[)/.test(content)) {
+	const at = withoutComments(content).split('\n').findIndex((l) => /\ballowedHosts['"]?\s*:\s*(true|['"]?all['"]?)\b/.test(l));
+	if (at >= 0) {
 		out.push({
 			file,
-			line: 1,
-			severity: 'warning',
+			line: at + 1,
+			severity: 'error',
 			rule: 'vite/allowed-hosts',
-			msg: 'Set `server.allowedHosts: true` (or an explicit list) so Vite accepts reverse-proxied Host headers in dev.'
+			msg: '`allowedHosts: true` lets any web page you visit read the dev server (DNS rebinding). Remove it; name the hosts of your proxy in NORNS_ALLOWED_HOSTS (.env.local) or in a list.'
 		});
 	}
 	return out;
@@ -329,9 +333,11 @@ function lintViteConfig(file, content) {
 
 /**
  * @param {string} cwd
+ * @param {{ strict?: boolean }} [opts] `strict`: breaches of the security policy are errors;
+ *   default: what the app's `boot()` says
  * @returns {Finding[]}
  */
-export function nornsLint(cwd) {
+export function nornsLint(cwd, { strict = isStrict(cwd) } = {}) {
 	/** @type {Finding[]} */
 	const findings = [];
 
@@ -370,7 +376,8 @@ export function nornsLint(cwd) {
 	findings.push(...lintBoundaries(cwd, all));
 	for (const f of all) {
 		try {
-			findings.push(...lintSize(f, readFileSync(f, 'utf8')));
+			const source = readFileSync(f, 'utf8');
+			findings.push(...lintPolicy(f, source, { strict }), ...lintSize(f, source));
 		} catch {
 			// reported above
 		}
@@ -384,6 +391,21 @@ export function nornsLint(cwd) {
 	}
 
 	return findings.map((f) => ({ ...f, file: relative(cwd, f.file) }));
+}
+
+/**
+ * Leave out the breaches of the policy that were accepted when the app started
+ * using it (`norns-lint-baseline.json`).
+ *
+ * @param {string} cwd
+ * @param {Finding[]} findings
+ * @param {{ update?: boolean }} [opts]
+ */
+export function lintBaseline(cwd, findings, { update = false } = {}) {
+	const policy = findings.filter((f) => POLICY.has(f.rule)).map((f) => ({ ...f, code: f.rule, message: f.msg }));
+	const { errors, known, stale } = applyBaseline(cwd, /** @type {any} */ (policy), { update, name: LINT_BASELINE_FILE });
+	const fresh = errors.map(({ code: _c, message: _m, ...f }) => /** @type {Finding} */ (/** @type {unknown} */ (f)));
+	return { findings: [...findings.filter((f) => !POLICY.has(f.rule)), ...fresh], known, stale };
 }
 
 /**

@@ -94,11 +94,11 @@ describe('nornsLint over a project', () => {
 		rmSync(cwd, { recursive: true, force: true });
 	});
 
-	test('walks src/, reports relative paths, warns on vite.config without allowedHosts', () => {
+	test('walks src/, reports relative paths, refuses allowedHosts: true', () => {
 		mkdirSync(join(cwd, 'src', 'lib'), { recursive: true });
 		writeFileSync(join(cwd, 'src', 'lib', 'a.c'), 'x := a isnt b\n');
 		writeFileSync(join(cwd, 'src', 'lib', 'B.n'), 'p hi\n\n<script>\n\tn := $state 0\n\tn = 1\n</script>\n');
-		writeFileSync(join(cwd, 'vite.config.js'), 'export default {}\n');
+		writeFileSync(join(cwd, 'vite.config.js'), 'export default { server: { allowedHosts: true } }\n');
 		const out = nornsLint(cwd);
 		const byFile = Object.fromEntries(out.map((f) => [f.file, f.rule]));
 		expect(byFile['src/lib/a.c']).toBe('civet/no-isnt');

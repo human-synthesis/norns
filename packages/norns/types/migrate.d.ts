@@ -59,6 +59,27 @@ export function openSqliteDb(cwd: string, path: string, opts?: {
  */
 export function getApplied(db: any): Set<string>;
 /**
+ * Compare the applied migrations with their files. An edited one never runs
+ * again, so this database and a new one would differ without anyone noticing.
+ *
+ * @param {any} db
+ * @param {Migration[]} all
+ * @returns {{ changed: string[], missing: string[], unknown: Migration[] }} `missing`: applied, but the
+ *   file is gone; `unknown`: applied before checksums were kept
+ */
+export function verifyApplied(db: any, all: Migration[]): {
+    changed: string[];
+    missing: string[];
+    unknown: Migration[];
+};
+/**
+ * Take the files as they are now for what was applied.
+ *
+ * @param {any} db
+ * @param {Migration[]} migrations
+ */
+export function acceptChecksums(db: any, migrations: Migration[]): void;
+/**
  * Apply pending migrations to `db`. Returns the list of ids applied.
  *
  * @param {any} db
@@ -86,6 +107,7 @@ export function createMigration(cwd: string, arg: string): string;
  */
 export const RESERVED_LIB_DIRS: Set<string>;
 export const MIGRATION_TABLE: "norns_migrations";
+export function checksum(sql: any): string;
 export type Migration = {
     feature: string;
     file: string;

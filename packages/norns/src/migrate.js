@@ -19,6 +19,7 @@
 
 import { existsSync, readdirSync, statSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 /**
@@ -143,8 +144,12 @@ export function openSqliteDb(cwd, path, opts = {}) {
 	db.pragma('journal_mode = WAL');
 	db.exec(`CREATE TABLE IF NOT EXISTS ${MIGRATION_TABLE} (
 		id TEXT PRIMARY KEY,
-		applied_at INTEGER NOT NULL
+		applied_at INTEGER NOT NULL,
+		checksum TEXT
 	)`);
+	// Tables from before checksums.
+	const columns = db.prepare(`SELECT name FROM pragma_table_info('${MIGRATION_TABLE}')`).all();
+	if (!columns.some((c) => c.name === 'checksum')) db.exec(`ALTER TABLE ${MIGRATION_TABLE} ADD COLUMN checksum TEXT`);
 	return db;
 }
 
@@ -186,6 +191,41 @@ export function getApplied(db) {
 	return new Set(rows.map((r) => r.id));
 }
 
+/** Hash of a migration's text; line endings do not count, git may change them. */
+export const checksum = (sql) => createHash('sha256').update(sql.replace(/\r\n/g, '\n')).digest('hex');
+
+/**
+ * Compare the applied migrations with their files. An edited one never runs
+ * again, so this database and a new one would differ without anyone noticing.
+ *
+ * @param {any} db
+ * @param {Migration[]} all
+ * @returns {{ changed: string[], missing: string[], unknown: Migration[] }} `missing`: applied, but the
+ *   file is gone; `unknown`: applied before checksums were kept
+ */
+export function verifyApplied(db, all) {
+	const files = new Map(all.map((m) => [m.id, m]));
+	const out = { changed: [], missing: [], unknown: [] };
+	for (const row of db.prepare(`SELECT id, checksum FROM ${MIGRATION_TABLE} ORDER BY id`).all()) {
+		const m = files.get(row.id);
+		if (!m) out.missing.push(row.id);
+		else if (!row.checksum) out.unknown.push(m);
+		else if (row.checksum !== checksum(readFileSync(m.path, 'utf8'))) out.changed.push(row.id);
+	}
+	return out;
+}
+
+/**
+ * Take the files as they are now for what was applied.
+ *
+ * @param {any} db
+ * @param {Migration[]} migrations
+ */
+export function acceptChecksums(db, migrations) {
+	const set = db.prepare(`UPDATE ${MIGRATION_TABLE} SET checksum = ? WHERE id = ?`);
+	for (const m of migrations) set.run(checksum(readFileSync(m.path, 'utf8')), m.id);
+}
+
 /**
  * Apply pending migrations to `db`. Returns the list of ids applied.
  *
@@ -194,13 +234,13 @@ export function getApplied(db) {
  * @returns {string[]}
  */
 export function applyMigrations(db, pending) {
-	const insert = db.prepare(`INSERT INTO ${MIGRATION_TABLE} (id, applied_at) VALUES (?, ?)`);
+	const insert = db.prepare(`INSERT INTO ${MIGRATION_TABLE} (id, applied_at, checksum) VALUES (?, ?, ?)`);
 	const applied = [];
 	for (const m of pending) {
 		const sql = readFileSync(m.path, 'utf8');
 		const tx = db.transaction(() => {
 			db.exec(sql);
-			insert.run(m.id, Date.now());
+			insert.run(m.id, Date.now(), checksum(sql));
 		});
 		tx();
 		applied.push(m.id);

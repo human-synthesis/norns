@@ -24,6 +24,8 @@ export function getSerializer(): Serializer | null;
  * @returns {(event: RequestEvent) => Promise<Response>}
  */
 export function route(opts: RouteOptions): (event: RequestEvent) => Promise<Response>;
+/** Set the most bytes `readBody` takes. Usually via `boot({ security })`. */
+export function setMaxBody(bytes: any): void;
 /**
  * Read and decode the request body based on its content-type. Returns `null`
  * for empty bodies or unsupported types — the schema is then free to reject
@@ -32,9 +34,10 @@ export function route(opts: RouteOptions): (event: RequestEvent) => Promise<Resp
  *
  * @param {Request} request
  * @param {Serializer | null} [serializer]
+ * @param {number} [max] bytes, default the app's limit
  * @returns {Promise<any>}
  */
-export function readBody(request: Request, serializer?: Serializer | null): Promise<any>;
+export function readBody(request: Request, serializer?: Serializer | null, max?: number): Promise<any>;
 export type RequestEvent = import("@sveltejs/kit").RequestEvent;
 export type Container = import("./container.js").Container;
 export type RouteContext = {
@@ -86,6 +89,11 @@ export type RouteCache = {
      * default `['accept']` so JSON and TRON variants never mix
      */
     vary?: string[];
+    /**
+     * the URL parameters the response depends on. Others
+     * then share one stored copy, so made-up ones cannot fill the cache
+     */
+    params?: string[];
 };
 export type RouteOptions = {
     /**
@@ -112,6 +120,19 @@ export type RouteOptions = {
      * who may call it; checked before anything is read
      */
     can?: import("./guard.js").Can;
+    /**
+     * everyone may call it, said on purpose; needed instead of `can`
+     * under `boot({ strict: true })`
+     */
+    public?: true;
+    /**
+     * how often one visitor may call it; more is a 429
+     */
+    limit?: import("./limit.js").Limit;
+    /**
+     * most bytes `input` reads, instead of the app's limit; more is a 413
+     */
+    maxBody?: number;
     /**
      * entry for the audit log, written only after success
      */

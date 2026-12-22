@@ -1,6 +1,6 @@
 {
   "name": "@human-synthesis/norns",
-  "version": "0.0.21",
+  "version": "0.0.22",
   "description": "Norns — SvelteKit with Civet, Pug, and the .n / .civet / .c file extensions",
   "license": "MIT",
   "author": "Daniel Teodoroiu (https://humansynthesis.ai)",
@@ -41,7 +41,7 @@
   },
   "dependencies": {
     "@danielx/civet": "^0.11.16",
-    "@human-synthesis/norns-core": "^0.0.13"
+    "@human-synthesis/norns-core": "^0.0.14"
   },
   "engines": {
     "node": ">=22.17"

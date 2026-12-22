@@ -48,6 +48,15 @@ async function resolveWorkspaceFrameworkSrcs(root) {
 	return out;
 }
 
+/** Hosts from NORNS_ALLOWED_HOSTS. A list only: it cannot switch the check off. */
+async function allowedHosts(userConfig, mode) {
+	const root = userConfig.root ? resolve(userConfig.root) : process.cwd();
+	const { loadEnv } = await import('vite');
+	const dir = userConfig.envDir === false ? false : resolve(root, userConfig.envDir ?? '.');
+	const value = process.env.NORNS_ALLOWED_HOSTS ?? (dir ? loadEnv(mode ?? 'development', dir, 'NORNS_').NORNS_ALLOWED_HOSTS : '');
+	return (value ?? '').split(',').map((h) => h.trim()).filter((h) => /[.\w-]/.test(h) && h !== 'true' && h !== '.');
+}
+
 /**
  * Vite plugin that:
  *  - compiles `.civet` and `.c` files via @danielx/civet, so SvelteKit
@@ -74,6 +83,11 @@ async function resolveWorkspaceFrameworkSrcs(root) {
  *    to opt out, or a different directory relative to the project root.
  *    Editors / svelte-check need the matching `paths` entry in jsconfig.json.
  *
+ *  - lets the dev server answer to the hosts in NORNS_ALLOWED_HOSTS (comma
+ *    separated, from the environment or .env.local), for a dev server behind a
+ *    proxy. `allowedHosts: true` would switch off the check that keeps other web
+ *    pages from reading it.
+ *
  * `.c` is recognised as an alias for `.civet` — both compile through Civet.
  *
  * @param {{ lib?: string | false }} [options]
@@ -85,8 +99,11 @@ export function nornsCivetPlugin({ lib = 'src/lib' } = {}) {
 	return {
 		name: 'norns:civet',
 		enforce: 'pre',
-		async config(userConfig, { command }) {
+		async config(userConfig, { command, mode }) {
+			/** @type {string[]} */
+			let hosts = [];
 			if (command === 'serve') {
+				hosts = await allowedHosts(userConfig, mode);
 				watchSrcs = await resolveWorkspaceFrameworkSrcs(process.cwd());
 			}
 			const root = userConfig.root ? resolve(userConfig.root) : process.cwd();
@@ -116,6 +133,7 @@ export function nornsCivetPlugin({ lib = 'src/lib' } = {}) {
 					}
 				};
 			}
+			if (hosts.length) cfg.server = { ...cfg.server, allowedHosts: hosts };
 			return cfg;
 		},
 		async resolveId(source, importer) {

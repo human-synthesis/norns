@@ -13,9 +13,28 @@
 export function walk(dir: string, filter: (name: string) => boolean, out?: string[]): string[];
 /**
  * @param {string} cwd
+ * @param {{ strict?: boolean }} [opts] `strict`: breaches of the security policy are errors;
+ *   default: what the app's `boot()` says
  * @returns {Finding[]}
  */
-export function nornsLint(cwd: string): Finding[];
+export function nornsLint(cwd: string, { strict }?: {
+    strict?: boolean;
+}): Finding[];
+/**
+ * Leave out the breaches of the policy that were accepted when the app started
+ * using it (`norns-lint-baseline.json`).
+ *
+ * @param {string} cwd
+ * @param {Finding[]} findings
+ * @param {{ update?: boolean }} [opts]
+ */
+export function lintBaseline(cwd: string, findings: Finding[], { update }?: {
+    update?: boolean;
+}): {
+    findings: Finding[];
+    known: number;
+    stale: number;
+};
 /**
  * Lint a single source string (used by tests and by editors that want to
  * lint an unsaved buffer). `file` decides which rule set applies.

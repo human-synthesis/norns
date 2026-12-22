@@ -8,6 +8,10 @@ export function failureLines(out: any, max?: number): any;
 /**
  * @param {string} cwd
  * @param {(line: string) => void} [print]
+ * @param {{ changed?: boolean }} [opts] `changed`: the fast round before a commit; checks only the
+ *   changed files and leaves out the build and the dependency audit
  * @returns {Promise<boolean>} whether every step passed
  */
-export function nornsVerify(cwd: string, print?: (line: string) => void): Promise<boolean>;
+export function nornsVerify(cwd: string, print?: (line: string) => void, { changed }?: {
+    changed?: boolean;
+}): Promise<boolean>;

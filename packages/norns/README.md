@@ -271,6 +271,45 @@ export actions := page.actions {
 - `audit` writes after success, redirects included; not after `fail()` or an error. A text is the action's name.
 - `route()` takes both too. `can` together with a public `cache` is refused at startup.
 
+### Security policy
+
+New apps start strict:
+
+```civet
+booting := boot { features, strict: true, can: (user, name) => … }
+```
+
+That one switch does three things:
+
+- **Access is said, never assumed.** Every `route()`, `page.load` and action has `can: '…'` or `public: true` (for `page.actions` also in its second argument, for all). One that has neither throws when its file loads.
+- **Every response** gets `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `X-Frame-Options`, `Cross-Origin-Opener-Policy` and, over https, HSTS. What a signed-in person gets is `private, no-store` unless the route says otherwise. `input:` reads at most 1 MB; a route that takes files sets its own `maxBody`.
+- **`norns lint` treats a breach as an error** instead of a warning.
+
+`access: 'explicit'` and `security: true | { headers, hsts, maxBody }` switch on the halves one by one. The Content-Security-Policy is SvelteKit's, with a strict default; an inline script of your own in `app.html` needs `nonce="%sveltekit.nonce%"`:
+
+```js
+sveltekit(nornsConfig({ csp: nornsCsp({ 'img-src': ['https://cdn.example.com'] }) }))
+```
+
+**Limits.** `limit: { max: 5, per: 60 }` on a route, load or action allows five requests a minute per address (`by: 'user'` or a function for another key); more is a 429. It counts before `can` and before the body is read. The default counter lives in memory, so on Cloudflare Workers and with several servers each instance counts alone. Where the number has to be exact, give `boot({ limiter })` an object with `hit(key, max, per) => { ok, retryAfter }` over D1, KV or Redis.
+
+**Refused forms.** `{ errors, values }` comes back without files and without fields named like a password, token or secret, and errors do not carry the input. `echo: ['title']` on the action names the fields to return instead; `echo: false` returns none.
+
+**Rows with an owner.** `resource 'notes', noteSchema, { owner: 'user_id' }` is opened with `notes(container, user.id)`. Every query is then limited to that owner and `create` writes it, whatever the input says. Opening it without one throws; `notes.all(container)` is for admin pages and jobs. SQL in `extend` gets `owner` and filters by itself.
+
+**In dev** the wrappers warn when a handler reads the body without `input:` or sends something like `password_hash` to the browser.
+
+**Rules** (`norns lint`): `norns/access-declared`, `norns/unwrapped-handler`, `norns/cache-reads-user`, `pug/raw-html`, and `vite/allowed-hosts`, which is always an error. An exception is a comment with a reason on the line above:
+
+```civet
+// norns-allow norns/unwrapped-handler: streams the file itself
+export GET := ({ params }) => …
+```
+
+An existing app starts with `norns lint --strict --update-baseline` and commits `norns-lint-baseline.json`: what is open today is accepted, anything new fails. It can turn on `strict: true` in `boot()` when the file is empty; before that, the listed routes would stop working.
+
+**A dev server behind a proxy** needs its host names in `NORNS_ALLOWED_HOSTS` (comma separated, in `.env.local`). Do not set `allowedHosts: true`: it lets any web page you visit read the dev server.
+
 ### List endpoints and caching
 
 Large lists stay out of `load`: a `route()` serves one page at a time, and the page owns the paging state. `listQuery()` is the query convention (`?page=&pageSize=&sort=&dir=&q=`, validated: unknown sort keys are a 400) and `listResult()` the `{ data, total, page, pageSize }` envelope that norns-ui's `useList()` and a TRON `path: '$.data'` contract expect:
@@ -284,7 +323,7 @@ export GET := route
     listResult query, data, total
 ```
 
-`cache: { ttl }` turns a GET route into a cacheable one: `Cache-Control` + `ETag` on the response, `If-None-Match` answered with a 304, and on Cloudflare Workers (`event.platform.caches`) the encoded body is stored in the edge cache so the handler and the serializer run once per TTL. Entries vary on `Accept` by default, so JSON and TRON never mix; `private: true` skips the shared cache. The response carries `x-norns-cache: hit|miss`. Note that wrangler's dev platform proxy implements the Cache API as a no-op, so locally every request is a `miss`; the header logic is still exercised.
+`cache: { ttl }` turns a GET route into a cacheable one: `Cache-Control` + `ETag` on the response, `If-None-Match` answered with a 304, and on Cloudflare Workers (`event.platform.caches`) the encoded body is stored in the edge cache so the handler and the serializer run once per TTL. Entries vary on `Accept` by default, so JSON and TRON never mix; `private: true` skips the shared cache. `params: ['q', 'page']` names the URL parameters the answer depends on, so that made-up ones cannot fill the cache. The response carries `x-norns-cache: hit|miss`. Note that wrangler's dev platform proxy implements the Cache API as a no-op, so locally every request is a `miss`; the header logic is still exercised.
 
 ```civet
 export GET := route
@@ -299,21 +338,29 @@ The `norns` binary wraps Vite and adds the checks an agent (or a human) should r
 
 ```sh
 norns dev | build | preview        # vite, with framework-source watching in workspace mode
+norns new resource <name> [field:type…]   # table, schema, API routes, migration, test; --owner <column>
+norns new route <path> [--page]    # both need --can <permission>, --signed-in or --public
+norns new feature <name>           # feature folder with a test
+norns hooks                        # run `verify --changed` before each commit
 norns lint [--json]                # Civet / Pug pitfall scan over .c / .civet / .n (templates AND script blocks) + vite.config
 norns check [--json] [--warnings]  # compile every .n / .c / .civet, type-check, and check container tokens
 norns check <files> | --changed    # only these files, or those changed since the last commit
 norns check --no-types             # compile only
 norns check --update-baseline      # accept today's type errors; from then on only new ones fail
-norns verify                       # lint, check, test, build; prints only what fails
+norns lint --strict | --update-baseline   # the security policy as errors; accept what is open today
+norns verify [--changed]           # lint, check, test, build, security; prints only what fails. --changed: before a commit
+norns security [commit]            # policy breaches, risky changes, vulnerable dependencies (bun, npm or pnpm audit)
 norns map [feature]                # what each feature offers, every route and who may use it
 norns ui [Component]               # props of a UI component and an example
 norns review [commit]              # permissions, routes, SQL, migrations and public functions a change touches
 norns diag <file>                  # the JS Civet emits for a .c / .civet / .n script block
 norns diag --template <file.n>     # the Svelte source the compiler sees after Pug / Civet / auto-import preprocessing
-norns migrate status | up | create <feature>/<name>
+norns migrate status | up | create <feature>/<name> | accept <feature>/<file>
 ```
 
 `norns lint` also keeps feature folders apart: other code may import a feature only through `server/public`, `shared/` or `ui/`; `shared/` and `ui/` never import `server/`; a container token has one owner. Files over 500 lines and lines over 200 characters are listed, not refused. `norns review` puts a lost permission check first and marks what needs a look with `!`.
+
+`norns security` fails on a high or critical advisory. One that cannot be fixed yet is accepted in package.json: `"norns": { "audit": { "ignore": ["GHSA-…"] } }`. Offline it says that dependencies were not checked, and passes.
 
 A UI package shows up in `norns ui` when its `package.json` has `"norns": { "types": "./src/types", "examples": "./src/examples.json" }`.
 
@@ -339,7 +386,7 @@ bun run migrate up                         # apply pending migrations
 bun run migrate status                     # list applied + pending
 ```
 
-Migration files live at `<project>/migrations/<feature>/*.sql`. The CLI tracks applied migrations in a `norns_migrations` table.
+Migration files live at `<project>/migrations/<feature>/*.sql`. The CLI tracks applied migrations in a `norns_migrations` table, with a checksum. When an applied file was edited, `up` applies nothing and says which: restore it and write a new migration, or, when the database is right as it is, `norns migrate accept <feature>/<file>`. `wrangler d1 migrations apply` keeps no checksums; there `norns review` marks an edited file.
 
 v1 supports SQLite via `better-sqlite3`. For Cloudflare D1 use `wrangler d1 migrations apply`. Postgres / libSQL via the CLI are planned.
 

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { nornsSecurity, printSecurity } from './security.js';
 
 /**
  * `norns verify`: everything to run before calling a change done, with output
@@ -63,16 +64,18 @@ export function failureLines(out, max = MAX_LINES) {
 /**
  * @param {string} cwd
  * @param {(line: string) => void} [print]
+ * @param {{ changed?: boolean }} [opts] `changed`: the fast round before a commit; checks only the
+ *   changed files and leaves out the build and the dependency audit
  * @returns {Promise<boolean>} whether every step passed
  */
-export async function nornsVerify(cwd, print = console.log) {
+export async function nornsVerify(cwd, print = console.log, { changed = false } = {}) {
 	const scripts = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).scripts ?? {};
 	const hasTests = scripts.test ?? (existsSync(join(cwd, 'tests')) ? 'bun test' : null);
 	const steps = [
 		['lint', scripts.lint ?? 'norns lint'],
-		['check', scripts.check ?? 'norns check'],
+		['check', changed && /^norns check\b[^&|;]*$/.test(scripts.check ?? 'norns check') ? `${scripts.check ?? 'norns check'} --changed` : (scripts.check ?? 'norns check')],
 		['test', hasTests],
-		['build', scripts.build ?? 'norns build']
+		...(changed ? [] : [['build', scripts.build ?? 'norns build']])
 	];
 	let ok = true;
 	for (const [name, command] of steps) {
@@ -93,5 +96,13 @@ export async function nornsVerify(cwd, print = console.log) {
 		const warnings = [...groupWarnings(out)].map(([kind, n]) => `${kind} ×${n}`);
 		print(`ok   ${name} (${time})${warnings.length ? `  warnings: ${warnings.slice(0, 8).join(', ')}` : ''}`);
 	}
+	const start = Date.now();
+	const security = await nornsSecurity(cwd, { audit: !changed });
+	const text = printSecurity(security, 8);
+	const time = `${((Date.now() - start) / 1000).toFixed(1)} s`;
+	if (!security.ok) ok = false;
+	print(`${security.ok ? 'ok  ' : 'FAIL'} security (${time})`);
+	if (!security.ok || security.risks.length || security.advisories.length || security.findings.length || (security.auditSkipped && !changed)) print(text.replace(/^/gm, '     '));
+	if (changed) print('-    build and dependency audit: left out by --changed');
 	return ok;
 }

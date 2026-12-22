@@ -1,12 +1,15 @@
 export { contextHandle } from "./handle/context.js";
 export { errorHandle } from "./handle/error.js";
 export { page } from "./page.js";
+export { securityHandle } from "./security.js";
+export { isSecretName } from "./redact.js";
 export { resource } from "./resource.js";
 export { Container, createContainer } from "./container.js";
 export { withScope, getScope, getContainer } from "./scope.js";
 export { boot, createApp } from "./boot.js";
 export { route, readBody, setSerializer, getSerializer } from "./route.js";
-export { setCan, setAudit } from "./guard.js";
+export { setCan, setAudit, setAccess } from "./guard.js";
+export { memoryLimiter, setLimiter } from "./limit.js";
 export { listQuery, listResult } from "./list.js";
 export { validate, ValidationError } from "./validate.js";
 export { betterSqlite, d1, libsql, postgres, withTransaction } from "./db.js";

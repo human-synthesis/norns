@@ -43,7 +43,7 @@ const signature = (e, full) => `${e.name}${e.params == null ? '' : `(${full ? e.
 function routeLine({ path, handlers }) {
 	const groups = new Map();
 	for (const h of handlers) {
-		const who = h.can.join(' + ');
+		const who = h.can.join(' + ') || (h.public ? 'public' : '');
 		if (!groups.has(who)) groups.set(who, []);
 		groups.get(who).push(h.name.replace('?/', '?'));
 	}
@@ -67,7 +67,7 @@ export function printMap(map, full = false) {
 			if (rest.length) out.push(rest.map((e) => e.name).join(' '));
 		}
 	}
-	if (map.routes.length) out.push('', '## routes  (path, handlers, [permission checked in the route])', ...map.routes.map(routeLine));
+	if (map.routes.length) out.push('', '## routes  (path, handlers, [who may use it, as said in the route])', ...map.routes.map(routeLine));
 	if (!full) out.push('', 'norns map <feature> adds parameters, types and container tokens.');
 	return out.join('\n');
 }

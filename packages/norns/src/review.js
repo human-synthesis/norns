@@ -57,12 +57,13 @@ export function nornsReview(cwd, base = 'HEAD') {
 				const prev = old.get(h.name);
 				old.delete(h.name);
 				const where = { file: `${file}:${h.line}`, at: `${path} ${h.name}` };
-				if (!prev) out.routes.push({ ...where, text: h.can.length ? `new, needs ${h.can.join(' + ')}` : 'new, NO permission check in the route', risk: !h.can.length });
+				if (!prev) out.routes.push({ ...where, text: h.can.length ? `new, needs ${h.can.join(' + ')}` : h.public ? 'new, open to everyone (public: true)' : 'new, NO permission check in the route', risk: !h.can.length });
 				else {
 					const lost = gone(prev.can, h.can);
 					const won = gone(h.can, prev.can);
 					if (lost.length) out.permissions.push({ ...where, text: `no longer needs ${lost.join(' + ')}${won.length ? `, now ${won.join(' + ')}` : ''}`, risk: true, removed: !h.can.length });
 					else if (won.length) out.permissions.push({ ...where, text: `now also needs ${won.join(' + ')}` });
+					else if (h.public && !prev.public) out.permissions.push({ ...where, text: 'now says it is open to everyone (public: true)', risk: true });
 				}
 			}
 			for (const h of old.values()) out.routes.push({ file, at: `${path} ${h.name}`, text: 'removed' });

@@ -27,7 +27,18 @@ export function createApp(): Container;
  * Each `module.c` must default-export a function `(app) -> ...` that calls
  * `app.bind(...)` / `app.single(...)` / `app.migrations(...)`.
  *
+ * `strict: true` is the policy for new apps: every route, load and action says
+ * who may use it (`can:` or `public: true`), and every response gets the
+ * security headers and a body limit. `norns lint` reads the same switch and
+ * reports breaches of the policy as errors. `access` and `security` set the two
+ * halves one by one.
+ *
  * @param {{
+ *   strict?: boolean,
+ *   access?: 'open' | 'explicit',
+ *   security?: boolean | import('./security.js').SecurityOptions,
+ *   limiter?: import('./limit.js').Limiter,
+ *   dev?: boolean,
  *   features?: Record<string, FeatureModule | unknown>,
  *   extraHandle?: import('@sveltejs/kit/hooks').Handle | import('@sveltejs/kit/hooks').Handle[],
  *   handleError?: import('@sveltejs/kit/hooks').HandleServerError,
@@ -42,6 +53,11 @@ export function createApp(): Container;
  * }>}
  */
 export function boot(opts?: {
+    strict?: boolean;
+    access?: "open" | "explicit";
+    security?: boolean | import("./security.js").SecurityOptions;
+    limiter?: import("./limit.js").Limiter;
+    dev?: boolean;
     features?: Record<string, FeatureModule | unknown>;
     extraHandle?: import("@sveltejs/kit/hooks").Handle | import("@sveltejs/kit/hooks").Handle[];
     handleError?: import("@sveltejs/kit/hooks").HandleServerError;

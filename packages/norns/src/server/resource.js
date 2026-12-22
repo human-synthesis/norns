@@ -77,11 +77,17 @@ function encode(value) {
  * @property {'asc' | 'desc'} [defaultDir]
  * @property {number} [pageSize]
  * @property {number} [maxPageSize]
+ * @property {string} [owner] column that names whose row it is. The resource is then opened
+ *   with `notes(container, user.id)`: every query is limited to that owner, and `create`
+ *   writes it. `notes.all(container)` reads everyone's, for admin pages and jobs
  * @property {boolean} [timestamps] keep `created_at` and `updated_at` (milliseconds)
  * @property {string[]} [fields] column names, for a schema that does not list its own
- * @property {(ctx: { sql: Sql, table: string, container: Container, self: Crud<T>, row: (raw: any) => Row<T> }) => E} [extend]
- *   more functions, with your own SQL; they may replace the standard ones
+ * @property {(ctx: { sql: Sql, table: string, container: Container, self: Crud<T>, row: (raw: any) => Row<T>, owner: Owner | null }) => E} [extend]
+ *   more functions, with your own SQL; they may replace the standard ones. With `owner`
+ *   that SQL has to filter by it: null means everyone's rows were asked for
  */
+
+/** @typedef {string | number | bigint} Owner */
 
 /**
  * @template T
@@ -117,14 +123,16 @@ function encode(value) {
  * @param {string} name
  * @param {import('./page.js').Schema<T>} schema
  * @param {ResourceOptions<T, E>} [options]
- * @returns {((container: Container) => Omit<Crud<T>, keyof E> & E) & { query: (raw: any) => ListQuery, schema: import('./page.js').Schema<T> }}
+ * @returns {((container: Container, owner?: Owner) => Omit<Crud<T>, keyof E> & E) & { all: (container: Container) => Omit<Crud<T>, keyof E> & E, query: (raw: any) => ListQuery, schema: import('./page.js').Schema<T> }}
  */
 export function resource(name, schema, options = {}) {
 	const kinds = fieldsOf(schema) ?? Object.fromEntries((options.fields ?? []).map((f) => [f, 'plain']));
 	const table = options.table ?? name;
 	const stamps = options.timestamps ? ['created_at', 'updated_at'] : [];
-	const fields = Object.keys(kinds);
-	const known = new Set(['id', ...fields, ...stamps]);
+	const owner = options.owner;
+	// The owner comes from the session, never from the input.
+	const fields = Object.keys(kinds).filter((f) => f !== owner);
+	const known = new Set(['id', ...fields, ...stamps, ...(owner ? [owner] : [])]);
 	const sort = options.sort ?? ['id'];
 	const search = options.search ?? [];
 	if (!fields.length) throw new Error(`resource('${name}'): the schema does not list its fields; pass \`fields: […]\``);
@@ -156,7 +164,9 @@ export function resource(name, schema, options = {}) {
 	/** The schema's fields in `input`, as columns and values. */
 	const values = (input) => fields.filter((f) => input?.[f] !== undefined).map((f) => [f, encode(input[f])]);
 
-	const open = (container) => {
+	const openFor = (container, who) => {
+		const mine = who === null ? '' : ` AND ${q(owner)} = ?`;
+		const whose = who === null ? [] : [who];
 		const sql = sqlOf(container.resolve(options.db ?? 'db'));
 		const self = {
 			async list(given = {}, where = {}) {
@@ -164,6 +174,10 @@ export function resource(name, schema, options = {}) {
 				if (given.offset === undefined) ask.offset = (ask.page - 1) * ask.pageSize;
 				const params = [];
 				const tests = [];
+				if (who !== null) {
+					tests.push(`${q(owner)} = ?`);
+					params.push(who);
+				}
 				for (const [column, value] of Object.entries(where)) {
 					if (!known.has(column)) throw new Error(`resource('${name}'): no column "${column}"`);
 					if (value === undefined) continue;
@@ -185,10 +199,11 @@ export function resource(name, schema, options = {}) {
 				]);
 				return listResult(ask, data.map(row), Number(count.n));
 			},
-			get: async (id) => row(await sql.get(`SELECT * FROM ${q(table)} WHERE "id" = ?`, [id])),
+			get: async (id) => row(await sql.get(`SELECT * FROM ${q(table)} WHERE "id" = ?${mine}`, [id, ...whose])),
 			async create(input) {
+				if (owner && who === null) throw new Error(`resource('${name}'): create needs an owner: ${name}(container, user.id)`);
 				const now = Date.now();
-				const set = [...values(input), ...stamps.map((s) => [s, now])];
+				const set = [...values(input), ...(who === null ? [] : [[owner, who]]), ...stamps.map((s) => [s, now])];
 				const into = set.length
 					? `(${set.map(([c]) => q(c)).join(', ')}) VALUES (${set.map(() => '?').join(', ')})`
 					: 'DEFAULT VALUES';
@@ -198,12 +213,19 @@ export function resource(name, schema, options = {}) {
 				const set = values(patch).filter(([c]) => c !== 'id');
 				if (!set.length) return self.get(id);
 				if (stamps.length) set.push(['updated_at', Date.now()]);
-				const text = `UPDATE ${q(table)} SET ${set.map(([c]) => `${q(c)} = ?`).join(', ')} WHERE "id" = ? RETURNING *`;
-				return row(await sql.get(text, [...set.map(([, v]) => v), id]));
+				const text = `UPDATE ${q(table)} SET ${set.map(([c]) => `${q(c)} = ?`).join(', ')} WHERE "id" = ?${mine} RETURNING *`;
+				return row(await sql.get(text, [...set.map(([, v]) => v), id, ...whose]));
 			},
-			remove: async (id) => !!(await sql.get(`DELETE FROM ${q(table)} WHERE "id" = ? RETURNING "id"`, [id]))
+			remove: async (id) => !!(await sql.get(`DELETE FROM ${q(table)} WHERE "id" = ?${mine} RETURNING "id"`, [id, ...whose]))
 		};
-		return options.extend ? { ...self, ...options.extend({ sql, table, container, self, row }) } : self;
+		return options.extend ? { ...self, ...options.extend({ sql, table, container, self, row, owner: who }) } : self;
 	};
-	return /** @type {any} */ (Object.assign(open, { query, schema }));
+	const open = (container, who) => {
+		if (!owner) return openFor(container, null);
+		if (who === undefined || who === null || who === '' || !['string', 'number', 'bigint'].includes(typeof who)) {
+			throw new Error(`resource('${name}'): whose? Open it with ${name}(container, user.id), or ${name}.all(container) for everyone's`);
+		}
+		return openFor(container, who);
+	};
+	return /** @type {any} */ (Object.assign(open, { all: (container) => openFor(container, null), query, schema }));
 }

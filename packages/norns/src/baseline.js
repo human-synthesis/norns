@@ -10,16 +10,19 @@ import { join } from 'node:path';
  */
 export const BASELINE_FILE = 'norns-check-baseline.json';
 
+/** The same for breaches of the security policy, from `norns lint`. */
+export const LINT_BASELINE_FILE = 'norns-lint-baseline.json';
+
 /** @param {{ code?: string, message: string }} e */
 const entryOf = (e) => `${e.code} ${e.message.replace(/^Type: /, '')}`;
 
 /**
  * @param {string} cwd
  * @param {import('./check.js').CheckDiagnostic[]} errors
- * @param {{ update?: boolean, partial?: boolean }} [opts] `partial`: not every file was checked
+ * @param {{ update?: boolean, partial?: boolean, name?: string }} [opts] `partial`: not every file was checked
  */
-export function applyBaseline(cwd, errors, { update = false, partial = false } = {}) {
-	const file = join(cwd, BASELINE_FILE);
+export function applyBaseline(cwd, errors, { update = false, partial = false, name = BASELINE_FILE } = {}) {
+	const file = join(cwd, name);
 	if (update) {
 		/** @type {Record<string, Record<string, number>>} */
 		const next = {};

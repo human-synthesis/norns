@@ -39,7 +39,7 @@ function inside(text, from) {
 }
 
 /** Split at commas that are not inside brackets or strings. */
-function splitArgs(text) {
+export function splitArgs(text) {
 	const out = [];
 	let depth = 0;
 	let quote = '';
@@ -73,11 +73,14 @@ export function shortParams(params) {
 }
 
 /** Statements at one indentation: `[{ name?, text, line }]`, each with its block. */
-function blocks(lines, indent, from = 0, to = lines.length) {
+export function blocks(lines, indent, from = 0, to = lines.length) {
 	const out = [];
 	for (let i = from; i < to; i++) {
 		const line = lines[i];
-		if (!line.trim()) continue;
+		if (!line.trim()) {
+			out.at(-1)?.lines.push(line); // keeps the line numbers right
+			continue;
+		}
 		const depth = line.match(/^\s*/)[0].length;
 		if (depth < indent) {
 			if (indent > 0) break;
@@ -90,7 +93,7 @@ function blocks(lines, indent, from = 0, to = lines.length) {
 }
 
 /** Members of the object that a block's first line opens: the next indentation. */
-function members(block) {
+export function members(block) {
 	const first = block.lines.slice(1).find((l) => l.trim());
 	if (!first) return [];
 	const indent = first.match(/^\s*/)[0].length;
@@ -110,13 +113,16 @@ function params(text) {
 /** Permission names a piece of code asks for. */
 function permissions(text, constants) {
 	const out = new Set();
-	const value = (raw) => raw.match(/^['"`](.+?)['"`]/)?.[1] ?? constants.get(raw.match(/^[\w$.]+/)?.[0]) ?? raw.match(/^[^\s,}]+/)?.[0];
+	const value = (raw) => (/^(?:async\s*)?\(|^[\w$]+\s*=>/.test(raw) ? splitArgs(raw)[0] : null) ?? raw.match(/^['"`](.+?)['"`]/)?.[1] ?? constants.get(raw.match(/^[\w$.]+/)?.[0]) ?? raw.match(/^[^\s,}]+/)?.[0];
 	for (const m of text.matchAll(/(?<![\w$.'"-])can\s*:\s*([^\n]+)/g)) out.add(value(m[1].trim()));
 	// `{ can }` and a bare `can` line take the constant of that name.
 	if (/(?:[{,]\s*|^\s*)can\s*(?:[,}]|$)/m.test(text)) out.add(constants.get('can') ?? 'can');
 	for (const m of text.matchAll(/\b(?:requireCap|assertCan)\s*\(?\s*[\w$.?]+\s*,\s*([^\n)]+)/g)) out.add(value(m[1].trim()));
 	return [...out].filter(Boolean).sort();
 }
+
+/** `public: true`: open to everyone, on purpose. */
+const isPublic = (text) => /(?<![\w$.'"-])public\s*:\s*true\b/.test(text);
 
 /** SQL in strings, on one line each. */
 function statements(code) {
@@ -167,10 +173,12 @@ export function outline(file, source) {
 				const shared = text.match(/\n\}\s*,\s*(\{[^\n]*\})\s*$/)?.[1];
 				const all = shared ? permissions(shared, constants) : [];
 				for (const a of found) {
-					const own = permissions(a.lines.join('\n'), constants);
-					handlers.push({ name: `?/${a.key}`, can: own.length ? own : all, line: a.line + 1 });
+					const body = a.lines.join('\n');
+					const own = permissions(body, constants);
+					const open = isPublic(body);
+					handlers.push({ name: `?/${a.key}`, can: own.length || open ? own : all, public: open || (!own.length && isPublic(shared ?? '')), line: a.line + 1 });
 				}
-			} else if (name === 'load' || HTTP.has(name)) handlers.push({ name, can: permissions(text, constants), line: top.line + 1 });
+			} else if (name === 'load' || HTTP.has(name)) handlers.push({ name, can: permissions(text, constants), public: isPublic(text), line: top.line + 1 });
 			continue;
 		}
 		const body = first.slice(first.indexOf(name) + name.length);
@@ -189,7 +197,7 @@ export function outline(file, source) {
 	// `pageActions := page.actions` behind a wrapper such as `protect`.
 	if (routePath(file) !== null && !handlers.some((h) => h.name.startsWith('?/'))) {
 		const inner = tops.find((t) => /^\w+\s*:?=\s*page\.actions\b/.test(t.lines[0]));
-		for (const a of inner ? members(inner) : []) handlers.push({ name: `?/${a.key}`, can: permissions(a.lines.join('\n'), constants), line: inner.line + a.line + 1 });
+		for (const a of inner ? members(inner) : []) handlers.push({ name: `?/${a.key}`, can: permissions(a.lines.join('\n'), constants), public: isPublic(a.lines.join('\n')), line: a.line + 1 });
 	}
 
 	const tokens = [...code.matchAll(/\.(?:bind|single|override)\s*\(?\s*(['"`])([^'"`\n]+)\1/g)].map((m) => m[2]);

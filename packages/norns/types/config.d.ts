@@ -25,3 +25,17 @@
  * @returns {import('@sveltejs/kit/vite').Config}
  */
 export function nornsConfig(overrides?: Record<string, any>): import("@sveltejs/kit/vite").Config;
+/**
+ * A Content-Security-Policy for SvelteKit's `csp` option: the app's own files
+ * and nothing else. SvelteKit adds the nonce of its inline script; give your
+ * own inline scripts in app.html `nonce="%sveltekit.nonce%"`.
+ *
+ *   nornsConfig({ csp: nornsCsp({ 'img-src': ['https://cdn.example.com'] }) })
+ *
+ * @param {Record<string, string[]>} [more] sources to add, per directive
+ * @returns {{ mode: 'auto', directives: Record<string, any> }}
+ */
+export function nornsCsp(more?: Record<string, string[]>): {
+    mode: "auto";
+    directives: Record<string, any>;
+};

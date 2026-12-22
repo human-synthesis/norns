@@ -1,5 +1,8 @@
 import { error } from '@sveltejs/kit';
-import { assertCan, audited, checkCan, parseQuery } from './guard.js';
+import { devCheck } from './dev.js';
+import { accessOf, audited, checkCan, isExplicit, parseQuery, placeOf } from './guard.js';
+import { assertLimit, overLimit, TOO_MANY } from './limit.js';
+import { publicIssues } from './redact.js';
 import { validate, ValidationError } from './validate.js';
 
 /** @typedef {import('@sveltejs/kit').RequestEvent} RequestEvent */
@@ -31,6 +34,8 @@ import { validate, ValidationError } from './validate.js';
  *   instead of `public`; also skips the shared edge cache
  * @property {string[]} [vary] request headers the cached body depends on;
  *   default `['accept']` so JSON and TRON variants never mix
+ * @property {string[]} [params] the URL parameters the response depends on. Others
+ *   then share one stored copy, so made-up ones cannot fill the cache
  */
 
 /**
@@ -44,6 +49,10 @@ import { validate, ValidationError } from './validate.js';
  *   Cloudflare Workers (the global `caches`) also stores the encoded body
  *   in the edge cache so the handler and the serializer run once per TTL
  * @property {import('./guard.js').Can} [can] who may call it; checked before anything is read
+ * @property {true} [public] everyone may call it, said on purpose; needed instead of `can`
+ *   under `boot({ strict: true })`
+ * @property {import('./limit.js').Limit} [limit] how often one visitor may call it; more is a 429
+ * @property {number} [maxBody] most bytes `input` reads, instead of the app's limit; more is a 413
  * @property {import('./guard.js').Audit} [audit] entry for the audit log, written only after success
  * @property {(ctx: RouteContext) => any | Promise<any>} handler
  */
@@ -90,7 +99,8 @@ export function route(opts) {
 	if (cache !== undefined && !(Number.isFinite(cache?.ttl) && cache.ttl > 0)) {
 		throw new Error('route(): `cache.ttl` must be a positive number of seconds');
 	}
-	assertCan(opts, 'route()');
+	const access = accessOf(opts, 'route()');
+	assertLimit(opts.limit, 'route()');
 	if (opts.can !== undefined && cache && !cache.private) {
 		throw new Error('route(): a response behind `can` must use `cache: { private: true }`');
 	}
@@ -99,7 +109,19 @@ export function route(opts) {
 	return async (event) => {
 		const container = event.locals.container;
 		const ctx = { container, event, user: event.locals.user };
-		await checkCan(opts.can, ctx);
+		const where = placeOf(event, event.request.method);
+		const wait = await overLimit(opts.limit, ctx, where);
+		if (wait) return Response.json({ message: TOO_MANY }, { status: 429, headers: { 'retry-after': String(wait), 'cache-control': 'no-store' } });
+		await checkCan(access, ctx);
+		if (cache && !cache.private && isExplicit()) {
+			// One stored answer goes to everyone, so it cannot depend on who asked first.
+			Object.defineProperty(ctx, 'user', {
+				enumerable: false,
+				get() {
+					throw new Error(`${where}: a public cached response cannot depend on \`user\`; use \`cache: { private: true }\``);
+				}
+			});
+		}
 
 		// Resolved per request so boot({ serializer }) applies regardless of
 		// module evaluation order.
@@ -115,19 +137,21 @@ export function route(opts) {
 
 		let input;
 		if (inputSchema !== undefined) {
-			const raw = await readBody(event.request, serializer);
+			const raw = await readBody(event.request, serializer, opts.maxBody);
 			try {
 				input = validate(inputSchema, raw);
 			} catch (e) {
 				if (e instanceof ValidationError) {
-					throw error(400, e.message, { issues: e.issues });
+					const issues = publicIssues(e.issues);
+					throw error(400, new ValidationError(issues).message, { issues });
 				}
 				throw e;
 			}
 		}
 
 		const query = parseQuery(querySchema, event.url);
-		const result = await audited(opts.audit, ctx, input, () => handler({ ...ctx, input, query }));
+		const result = await audited(opts.audit, ctx, input, () => handler(withContext(ctx, { input, query })));
+		devCheck(where, event, { hasInput: inputSchema !== undefined, result });
 
 		let response;
 		if (result instanceof Response) response = result;
@@ -149,6 +173,42 @@ export function route(opts) {
 	};
 }
 
+/** `{ ...ctx, ...more }` that keeps a guarded `user` guarded. */
+const withContext = (ctx, more) => Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(ctx), ...Object.getOwnPropertyDescriptors(more) });
+
+/** @type {number} */
+let bodyLimit = Infinity;
+
+/** Set the most bytes `readBody` takes. Usually via `boot({ security })`. */
+export function setMaxBody(bytes) {
+	bodyLimit = bytes || Infinity;
+}
+
+/** The request, or a 413 when its body is over `max`. Without a length it is counted while read. */
+async function bounded(request, max) {
+	if (!Number.isFinite(max) || !request.body) return request;
+	const tooLarge = () => error(413, `The request is over ${Math.floor(max / 1024)} KB`);
+	const length = request.headers.get('content-length');
+	if (length !== null) {
+		if (!(Number(length) <= max)) throw tooLarge();
+		return request;
+	}
+	const chunks = [];
+	let size = 0;
+	const reader = request.body.getReader();
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		size += value.byteLength;
+		if (size > max) {
+			await reader.cancel().catch(() => {});
+			throw tooLarge();
+		}
+		chunks.push(value);
+	}
+	return new Request(request.url, { method: request.method, headers: request.headers, body: new Blob(chunks) });
+}
+
 /**
  * Read and decode the request body based on its content-type. Returns `null`
  * for empty bodies or unsupported types — the schema is then free to reject
@@ -157,19 +217,23 @@ export function route(opts) {
  *
  * @param {Request} request
  * @param {Serializer | null} [serializer]
+ * @param {number} [max] bytes, default the app's limit
  * @returns {Promise<any>}
  */
-export async function readBody(request, serializer) {
+export async function readBody(request, serializer, max = bodyLimit) {
+	request = await bounded(request, max);
 	const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim() ?? '';
 	if (serializer?.parseBody) {
 		const parsed = serializer.parseBody(request, contentType);
 		if (parsed !== undefined) return await parsed;
 	}
 	if (contentType === 'application/json') {
+		const text = await request.text();
+		if (!text.trim()) return null;
 		try {
-			return await request.json();
+			return JSON.parse(text);
 		} catch {
-			return null;
+			throw error(400, 'The request body is not valid JSON');
 		}
 	}
 	if (
@@ -215,6 +279,10 @@ function edgeCache(event) {
 function cacheKey(event, cache) {
 	const vary = cache.vary ?? ['accept'];
 	const url = new URL(event.url);
+	if (cache.params) {
+		const kept = cache.params.flatMap((name) => url.searchParams.getAll(name).map((value) => [name, value]));
+		url.search = new URLSearchParams(kept).toString();
+	}
 	const parts = vary.map((h) => `${h.toLowerCase()}=${(event.request.headers.get(h) ?? '').trim().toLowerCase()}`);
 	if (parts.length) url.searchParams.set('__norns_vary', parts.join('&'));
 	try {

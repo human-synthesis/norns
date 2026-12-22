@@ -22,11 +22,16 @@ export function sqlOf(db: any): Sql;
  * @property {'asc' | 'desc'} [defaultDir]
  * @property {number} [pageSize]
  * @property {number} [maxPageSize]
+ * @property {string} [owner] column that names whose row it is. The resource is then opened
+ *   with `notes(container, user.id)`: every query is limited to that owner, and `create`
+ *   writes it. `notes.all(container)` reads everyone's, for admin pages and jobs
  * @property {boolean} [timestamps] keep `created_at` and `updated_at` (milliseconds)
  * @property {string[]} [fields] column names, for a schema that does not list its own
- * @property {(ctx: { sql: Sql, table: string, container: Container, self: Crud<T>, row: (raw: any) => Row<T> }) => E} [extend]
- *   more functions, with your own SQL; they may replace the standard ones
+ * @property {(ctx: { sql: Sql, table: string, container: Container, self: Crud<T>, row: (raw: any) => Row<T>, owner: Owner | null }) => E} [extend]
+ *   more functions, with your own SQL; they may replace the standard ones. With `owner`
+ *   that SQL has to filter by it: null means everyone's rows were asked for
  */
+/** @typedef {string | number | bigint} Owner */
 /**
  * @template T
  * @typedef {T & { id: number, created_at?: number, updated_at?: number }} Row
@@ -59,9 +64,10 @@ export function sqlOf(db: any): Sql;
  * @param {string} name
  * @param {import('./page.js').Schema<T>} schema
  * @param {ResourceOptions<T, E>} [options]
- * @returns {((container: Container) => Omit<Crud<T>, keyof E> & E) & { query: (raw: any) => ListQuery, schema: import('./page.js').Schema<T> }}
+ * @returns {((container: Container, owner?: Owner) => Omit<Crud<T>, keyof E> & E) & { all: (container: Container) => Omit<Crud<T>, keyof E> & E, query: (raw: any) => ListQuery, schema: import('./page.js').Schema<T> }}
  */
-export function resource<T, E = {}>(name: string, schema: import("./page.js").Schema<T>, options?: ResourceOptions<T, E>): ((container: Container) => Omit<Crud<T>, keyof E> & E) & {
+export function resource<T, E = {}>(name: string, schema: import("./page.js").Schema<T>, options?: ResourceOptions<T, E>): ((container: Container, owner?: Owner) => Omit<Crud<T>, keyof E> & E) & {
+    all: (container: Container) => Omit<Crud<T>, keyof E> & E;
     query: (raw: any) => ListQuery;
     schema: import("./page.js").Schema<T>;
 };
@@ -101,6 +107,12 @@ export type ResourceOptions<T, E> = {
     pageSize?: number;
     maxPageSize?: number;
     /**
+     * column that names whose row it is. The resource is then opened
+     * with `notes(container, user.id)`: every query is limited to that owner, and `create`
+     * writes it. `notes.all(container)` reads everyone's, for admin pages and jobs
+     */
+    owner?: string;
+    /**
      * keep `created_at` and `updated_at` (milliseconds)
      */
     timestamps?: boolean;
@@ -109,7 +121,8 @@ export type ResourceOptions<T, E> = {
      */
     fields?: string[];
     /**
-     * more functions, with your own SQL; they may replace the standard ones
+     * more functions, with your own SQL; they may replace the standard ones. With `owner`
+     * that SQL has to filter by it: null means everyone's rows were asked for
      */
     extend?: (ctx: {
         sql: Sql;
@@ -117,8 +130,10 @@ export type ResourceOptions<T, E> = {
         container: Container;
         self: Crud<T>;
         row: (raw: any) => Row<T>;
+        owner: Owner | null;
     }) => E;
 };
+export type Owner = string | number | bigint;
 export type Row<T> = T & {
     id: number;
     created_at?: number;

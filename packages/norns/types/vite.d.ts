@@ -24,6 +24,11 @@
  *    to opt out, or a different directory relative to the project root.
  *    Editors / svelte-check need the matching `paths` entry in jsconfig.json.
  *
+ *  - lets the dev server answer to the hosts in NORNS_ALLOWED_HOSTS (comma
+ *    separated, from the environment or .env.local), for a dev server behind a
+ *    proxy. `allowedHosts: true` would switch off the check that keeps other web
+ *    pages from reading it.
+ *
  * `.c` is recognised as an alias for `.civet` — both compile through Civet.
  *
  * @param {{ lib?: string | false }} [options]

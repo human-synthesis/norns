@@ -1,7 +1,10 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import { validate, ValidationError } from './validate.js';
 import { readBody, getSerializer } from './route.js';
-import { assertCan, audited, checkCan, parseQuery } from './guard.js';
+import { devCheck } from './dev.js';
+import { accessOf, audited, checkCan, parseQuery, placeOf } from './guard.js';
+import { assertLimit, overLimit, TOO_MANY } from './limit.js';
+import { echoValues, publicIssues } from './redact.js';
 
 /** @typedef {import('@sveltejs/kit').ServerLoadEvent} ServerLoadEvent */
 /** @typedef {import('@sveltejs/kit').RequestEvent} RequestEvent */
@@ -20,6 +23,10 @@ import { assertCan, audited, checkCan, parseQuery } from './guard.js';
  * @typedef {{
  *   input?: Schema<Input>,
  *   can?: import('./guard.js').Can,
+ *   public?: true,
+ *   limit?: import('./limit.js').Limit,
+ *   maxBody?: number,
+ *   echo?: false | string[],
  *   audit?: import('./guard.js').Audit,
  *   run: (ctx: ActionContext<Input>) => any
  * }} Action
@@ -60,32 +67,44 @@ import { assertCan, audited, checkCan, parseQuery } from './guard.js';
  */
 export const page = {
 	/**
-	 * Wrap a SvelteKit `load`. `can` is checked first; `query` takes the same
-	 * schemas as in `route()`, such as `listQuery()`.
+	 * Wrap a SvelteKit `load`. `can` is checked first (`public: true` says that
+	 * everyone may); `query` takes the same schemas as in `route()`, such as
+	 * `listQuery()`.
 	 *
 	 * @template T
 	 * @template [Q=any]
-	 * @param {{ can?: import('./guard.js').Can, query?: Schema<Q>, handler: (ctx: LoadContext<Q>) => T }} opts
+	 * @param {{ can?: import('./guard.js').Can, public?: true, limit?: import('./limit.js').Limit, query?: Schema<Q>, handler: (ctx: LoadContext<Q>) => T }} opts
 	 * @returns {(event: ServerLoadEvent) => Promise<Awaited<T>>}
 	 */
 	load(opts) {
 		if (typeof opts?.handler !== 'function') {
 			throw new Error('page.load(): `handler` is required');
 		}
-		assertCan(opts, 'page.load()');
+		const access = accessOf(opts, 'page.load()');
+		assertLimit(opts.limit, 'page.load()');
 		return async (event) => {
 			const ctx = { container: event.locals.container, event, user: event.locals.user };
-			await checkCan(opts.can, ctx);
+			const where = placeOf(event, 'load');
+			const wait = await overLimit(opts.limit, ctx, where);
+			if (wait) throw error(429, TOO_MANY);
+			await checkCan(access, ctx);
 			const query = parseQuery(opts.query, event.url);
-			return await opts.handler({ ...ctx, query, params: event.params, url: event.url });
+			const result = await opts.handler({ ...ctx, query, params: event.params, url: event.url });
+			devCheck(where, event, { hasInput: false, result });
+			return result;
 		};
 	},
 
 	/**
 	 * Wrap a SvelteKit `actions` object. Each action takes
-	 * `{ can?, input?, audit?, run }`: who may, the schema, what to log after
-	 * success, and the handler. `opts.can` covers every action that has no `can`
-	 * of its own.
+	 * `{ can? | public?, limit?, input?, maxBody?, echo?, audit?, run }`: who
+	 * may, how often, the schema, the most bytes it reads, what to log after
+	 * success, and the handler. `opts.can` (or `opts.public`) covers every
+	 * action that has neither.
+	 *
+	 * A failed validation returns `{ errors, values }` to fill the form again.
+	 * `values` leaves out files and fields named like a password or token;
+	 * `echo` lists the fields to return instead, or `false` for none.
 	 *
 	 * The body is read with the same reader as `route()`, so the app-wide
 	 * serializer's `parseBody` applies here too. Note that SvelteKit itself
@@ -96,35 +115,43 @@ export const page = {
 	 * @template I parsed input per action
 	 * @template S the actions themselves, for the type of their results
 	 * @param {{ [K in keyof I]: Action<I[K]> } & S} spec
-	 * @param {{ can?: import('./guard.js').Can }} [opts]
+	 * @param {{ can?: import('./guard.js').Can, public?: true }} [opts]
 	 * @returns {{ [K in keyof S]: S[K] extends { run: (...args: any[]) => infer R } ? WrappedAction<R> : never }}
 	 */
 	actions(spec, opts = {}) {
-		assertCan(opts, 'page.actions()');
 		/** @type {Record<string, (event: RequestEvent) => Promise<any>>} */
 		const out = {};
 		for (const [name, def] of Object.entries(spec)) {
 			if (typeof def?.run !== 'function') {
 				throw new Error(`page.actions(): action "${name}" missing \`run\` function`);
 			}
-			assertCan(def, `page.actions(): action "${name}"`);
+			const access = accessOf(def, `page.actions(): action "${name}"`, opts);
+			assertLimit(def.limit, `page.actions(): action "${name}"`);
 			out[name] = async (event) => {
 				const ctx = { container: event.locals.container, event, user: event.locals.user };
-				await checkCan(def.can ?? opts.can, ctx);
+				const where = placeOf(event, `?/${name}`);
+				const wait = await overLimit(def.limit, ctx, where);
+				if (wait) {
+					event.setHeaders?.({ 'retry-after': String(wait) });
+					return fail(429, { errors: [{ kind: 'validation', message: TOO_MANY }], values: {} });
+				}
+				await checkCan(access, ctx);
 				let raw = null;
 				let input;
 				if (def.input !== undefined) {
-					raw = await readBody(event.request, getSerializer());
+					raw = await readBody(event.request, getSerializer(), def.maxBody);
 					try {
 						input = validate(def.input, raw);
 					} catch (e) {
 						if (e instanceof ValidationError) {
-							return fail(400, { errors: e.issues, values: raw });
+							return fail(400, { errors: publicIssues(e.issues), values: echoValues(raw, def.echo) });
 						}
 						throw e;
 					}
 				}
-				return audited(def.audit, ctx, input, () => def.run({ ...ctx, input }));
+				const result = await audited(def.audit, ctx, input, () => def.run({ ...ctx, input }));
+				devCheck(where, event, { hasInput: def.input !== undefined, result });
+				return result;
 			};
 		}
 		return /** @type {any} */ (out);

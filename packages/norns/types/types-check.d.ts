@@ -15,4 +15,9 @@ export function checkTypes(cwd: string, project: {
     errors: CheckDiagnostic[];
     skipped?: string;
 }>;
+/**
+ * Civet returns the last expression of `$effect =>`; Svelte ignores it.
+ * 2769 with the overloads of `$effect` up to Svelte 5.60, 2345 after that.
+ */
+export function isEffectResult(d: any): any;
 export type CheckDiagnostic = import("./check.js").CheckDiagnostic;
